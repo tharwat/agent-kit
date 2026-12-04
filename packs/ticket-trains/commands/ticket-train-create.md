@@ -58,7 +58,9 @@ out of the queue. For each ticket, in the order given:
      may both stay; say so in `notes`.
    - `safety`: `"none"`, or why its review on return must be a full one: it touches `<CRITICAL_DOMAIN>`, PII
      (`docs/agent/pii.md`), money, consent or opt-out, who gets contacted, age or vulnerable users, auth or access
-     control. One line naming which.
+     control. One line naming which. **A ticket with a reason never runs unattended:** the runner skips it, and it
+     waits for a session with the owner (`/operate <ticket>`). Plan it here anyway; triage still helps it. Say so to
+     the owner at the end.
    - `constraints`: the boundary the run must respect, or `none`. Always record: a schema change (migration
      before the code that needs it; `/guard` first); a change to one of `<CRITICAL_SYSTEMS>` (which Critical
      Systems checks from `CLAUDE.kit.md` apply); a live customer-facing surface; a production env var (the run

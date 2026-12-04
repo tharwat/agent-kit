@@ -16,7 +16,9 @@ Invoked as `/ticket-train-run <train>`. The third step of **create â†’ triage â†
 node .claude/scripts/train-run.mjs run <train>
 ```
 
-It works the ready tickets one at a time, in queue order. Each command (`/operate`, then `/post-op`) runs in its own
+It works the ready tickets one at a time, in queue order. **Only tickets whose `safety` is `none` run.** A safety
+ticket stays `pending` and waits for a session with the owner (`/operate <ticket>`): an unattended run can call a
+serious safety defect "already decided" and leave it off the set-aside list. Each command (`/operate`, then `/post-op`) runs in its own
 fresh headless session, in Claude Code's sandbox, under `.claude/ticket-trains/run-rules.md`:
 
 - **Nothing live.** No network except localhost, no MCP servers, no secret files, no `/verify`, `/discharge`, deploy,
@@ -43,6 +45,7 @@ a row blocked for a reason that isn't a question, or a tree left unclean.
 
 ```
 Train <train> is ready: <n> tickets will run, starting with <first>.
+Not run, they wait for a session with you (safety): <with_owner, or none>
 Start it in a terminal, from the repo root, then leave it:
   node .claude/scripts/train-run.mjs run <train>
 It uses this checkout: don't work in it while the run is on (use another worktree).

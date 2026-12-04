@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { branchName, nextTicket, sessionSettings, slug } from "./train-run.mjs";
+import { branchName, nextTicket, sessionSettings, slug, withOwner } from "./train-run.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const KIT = join(HERE, "..", "..", "..");
@@ -161,6 +161,14 @@ test("the next ticket is an interrupted one, then the first ready pending one", 
   assert.equal(nextTicket({ queue: q }).key, "ABC-3");
   assert.equal(nextTicket({ queue: [...q, ticket("ABC-4", { state: "in_progress" })] }).key, "ABC-4");
   assert.equal(nextTicket({ queue: [ticket("ABC-1", { state: "review" })] }), null);
+});
+
+test("a safety ticket never runs unattended: it waits for a session with the owner", () => {
+  const q = [ticket("ABC-1", { safety: "who gets contacted: minors" }), ticket("ABC-2", { safety: null }), ticket("ABC-3")];
+  assert.equal(nextTicket({ queue: q }).key, "ABC-3");
+  assert.deepEqual(withOwner({ queue: q }).map((t) => t.key), ["ABC-1", "ABC-2"]);
+  assert.equal(nextTicket({ queue: q.slice(0, 2) }), null, "an unrecorded safety mark doesn't run either");
+  assert.equal(nextTicket({ queue: [ticket("ABC-4", { state: "in_progress", safety: "money" })] }), null, "nor is one resumed");
 });
 
 // ------------------------------------------------------------ the run
@@ -334,6 +342,20 @@ test("a session that fails on its ticket (max turns) blocks that ticket and the 
   assert.equal(a.state, "blocked");
   assert.match(a.reason, /^session failed in operate/);
   assert.equal(b.state, "review");
+});
+
+test("a run skips a safety ticket, says it waits for the owner, and check reports it", () => {
+  const r = repo({ tickets: [ticket("ABC-1", { safety: "who gets contacted: minors" }), ticket("ABC-2")], plan: { "/operate ABC-2": "edit", "/post-op ABC-2": "clean" } });
+  const c = JSON.parse(runner(r, "check", "night").stdout);
+  assert.equal(c.first, "ABC-2");
+  assert.deepEqual(c.with_owner, ["ABC-1"]);
+  const out = runner(r, "run", "night");
+  assert.equal(out.status, 0, out.stdout + out.stderr);
+  const [a, b] = state(r).queue;
+  assert.equal(a.state, "pending", "never started");
+  assert.equal(a.run ?? null, null);
+  assert.equal(b.state, "review");
+  assert.match(out.stdout + out.stderr, /safety tickets wait for a session with you: ABC-1 \(who gets contacted: minors\)/);
 });
 
 test("a kept branch that moved blocks only its ticket", () => {

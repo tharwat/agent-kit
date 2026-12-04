@@ -13,6 +13,12 @@ project's own records. The run rules add: a test baseline before the first chang
 fetch inside a session, lessons to the ticket's state folder instead of memory, and a contract posted to the outbox
 counts as the ticket's.
 
+**Safety tickets never run unattended.** The runner takes only tickets whose `safety` is `none`. A ticket that
+touches who gets contacted, minors, crisis, money, PII or access stays `pending`; `check`, the end of the run and the
+return report list it as waiting for a session with the owner. Why: in the trial below, the run repeated a serious
+safety defect from earlier replays and left it off its set-aside list, because the ticket made it look already
+decided. The owner's own run had made the same call, and only a later review round put it to the owner.
+
 **Fixed, found by a trial run on a copy of a real project:**
 - An unattended session can't use Write or Edit anywhere under `.claude/`, so the run rules now write the ticket's
   records under `.claude/state/` with a shell command.

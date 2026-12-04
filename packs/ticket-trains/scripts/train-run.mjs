@@ -84,11 +84,24 @@ function update(train, target, patch) {
 const ticketOf = (train, key) => readJson(statePath(train)).queue.find((t) => t.key === key);
 
 // The next ticket the run takes: an interrupted one first, then the first ready `pending` one in queue order.
+// Only a ticket whose safety is "none" runs unattended. A ticket that touches who gets contacted, minors, crisis,
+// money, PII or access waits for a session with the owner: a trial run showed an unattended run can treat a serious
+// safety defect as "already decided" and leave it off the set-aside list, so a review on return would not meet it.
+export function runsUnattended(t) { return t.safety === "none"; }
+
+export function withOwner(state) {
+  return state.queue.filter((t) => ["pending", "in_progress"].includes(t.state) && !runsUnattended(t));
+}
+
 export function nextTicket(state) {
-  const interrupted = state.queue.find((t) => t.state === "in_progress");
+  const interrupted = state.queue.find((t) => t.state === "in_progress" && runsUnattended(t));
   if (interrupted) return interrupted;
-  return state.queue.find((t) => t.state === "pending" && !triageGaps(t, state.rules).length
+  return state.queue.find((t) => t.state === "pending" && runsUnattended(t) && !triageGaps(t, state.rules).length
     && !t.questions.some((q) => q.blocking && q.answer == null)) ?? null;
+}
+
+function ownerList(state) {
+  return withOwner(state).map((t) => `${t.key} (${t.safety ?? "safety not recorded"})`).join(", ");
 }
 
 // ---------------------------------------------------------------- readiness (check and run share it)
@@ -105,7 +118,10 @@ export function problems(train, { claude = process.env.TRAIN_RUN_CLAUDE || "clau
   if (state.triage_required && state.triaged == null) out.push(`train ${train} isn't triaged: run /ticket-train-triage ${train} first`);
   if (state.halt != null) out.push(`train ${train} is halted: ${state.halt}`);
   if (!text(state.rules.branch_prefix)) out.push(`rules.branch_prefix is missing (a train made before kit 1.14.0): add it with node .claude/scripts/train-state.mjs update ${path} train <revision> '{"rules": {...the current rules, "branch_prefix": "<BRANCH_PREFIX>"}}'`);
-  if (!nextTicket(state)) out.push("no ticket is ready to run (none pending without gaps or open blocking questions)");
+  if (!nextTicket(state)) {
+    const owner = withOwner(state).length ? `; safety tickets wait for a session with you: ${ownerList(state)}` : "";
+    out.push(`no ticket is ready to run (none pending with safety "none", without gaps or open blocking questions)${owner}`);
+  }
   for (const t of state.queue) if (t.state === "in_progress" && t.run == null) out.push(`${t.key} is in_progress from the in-session run of kit 1.13 or older: check its branch, then block it and re-triage it (node .claude/scripts/train-state.mjs update ${path} ${t.key} <revision> '{"state": "blocked", "reason": "left by the old run"}')`);
   if (git(["check-ignore", "-q", path], { allowFail: true }).ok === false) out.push(".claude/state/ is not gitignored: the run's own records would dirty the tree");
   const dirty = dirtyPaths();
@@ -491,6 +507,8 @@ export async function run(train, log = (m) => process.stdout.write(`${m}\n`)) {
   const rep = await runSession({ train, key: "train", phase: "report", prompt: `/ticket-train-report ${train}`, system: readFileSync(RULES_FILE, "utf8") });
   log(`Run of ${train} ended: ${outcome}. Ready for review ${tally.review} · stopped with a question ${tally.question} · blocked ${tally.failed}.`);
   log(rep.kind !== "ok" ? `The report session failed (${rep.message}); run /ticket-train-report ${train} when you're back.` : `Return report: .claude/state/trains/${train}-report.md`);
+  const owner = withOwner(readJson(path));
+  if (owner.length) log(`Not run, safety tickets wait for a session with you: ${ownerList(readJson(path))}`);
   log(`Next: /ticket-train-review ${train}`);
   return outcome === "finished" ? 0 : 3;
 }
@@ -506,8 +524,9 @@ export async function main(argv) {
   if (command === "check") {
     let issues;
     try { issues = problems(train); } catch (e) { issues = [e.message]; }
-    const next = issues.length ? null : nextTicket(readJson(statePath(train)));
-    process.stdout.write(`${JSON.stringify({ train, ready: issues.length === 0, problems: issues, first: next?.key ?? null,
+    let next = null, owner = [];
+    try { const st = readJson(statePath(train)); owner = withOwner(st).map((t) => t.key); if (!issues.length) next = nextTicket(st); } catch { /* reported in problems */ }
+    process.stdout.write(`${JSON.stringify({ train, ready: issues.length === 0, problems: issues, first: next?.key ?? null, with_owner: owner,
       start: `node .claude/scripts/train-run.mjs run ${train}` })}\n`);
     return issues.length ? 1 : 0;
   }

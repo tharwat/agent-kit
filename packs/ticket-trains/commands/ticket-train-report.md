@@ -61,6 +61,7 @@ Review: /ticket-train-review <train> <ticket>
 
 ## 4. Blocked, interrupted, not started
 <ticket> — <reason> · checkpoint <commit> on <branch> | <why it didn't start>
+<ticket> — safety: <why> · not run unattended; work it with the owner: /operate <ticket>
 
 ## Cost
 <ticket>: <sessions> sessions · <input+output> tokens · $<cost>   (each ticket's `run.sessions` in the state file)
