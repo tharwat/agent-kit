@@ -13,6 +13,15 @@ project's own records. The run rules add: a test baseline before the first chang
 fetch inside a session, lessons to the ticket's state folder instead of memory, and a contract posted to the outbox
 counts as the ticket's.
 
+**Fixed, found by a trial run on a copy of a real project:**
+- An unattended session can't use Write or Edit anywhere under `.claude/`, so the run rules now write the ticket's
+  records under `.claude/state/` with a shell command.
+- Sessions allow sandboxed shell commands outright. Before, `dontAsk` refused any command Claude Code wouldn't
+  approve on its own, such as a heredoc holding a brace, so a session could not write its `stop.json` and the report
+  session could not save the report. The sandbox and the deny list still bind every command: no writes outside the
+  repo, no network but localhost, no settings files, no secret files, no `git push`, `commit` or `fetch`.
+- `train-run.mjs check` asks for `kit-tools.mjs` only when the train uses the kit's own workflow.
+
 **Upgrade touches:** with the ticket-trains pack (2.1.0), `.claude/scripts/train-state.mjs`,
 `.claude/scripts/train-run.mjs`, `.claude/ticket-trains/run-rules.md` and `/ticket-train-create`.
 

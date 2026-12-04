@@ -141,7 +141,10 @@ export function sessionSettings() {
       network: { allowedDomains: ["localhost", "127.0.0.1"], allowLocalBinding: true },
     },
     permissions: {
-      allow: ["Read", "Edit", "Write", "Glob", "Grep", "Agent", "Task", "TodoWrite", "Skill", "Workflow"],
+      // "Bash" is allowed outright: every command still runs inside the sandbox above (allowUnsandboxedCommands is
+      // false), and the deny list still wins. Without it, dontAsk refuses any command Claude Code won't approve on its
+      // own, such as a heredoc whose text holds a brace, so a session could not write its stop.json or the report.
+      allow: ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "Agent", "Task", "TodoWrite", "Skill", "Workflow"],
       deny: ["WebFetch", "WebSearch", "Read(**/.env)", "Read(**/.env.*)", "Read(**/*.pem)", "Read(**/*.key)",
         "Bash(git push *)", "Bash(git commit *)", "Bash(git checkout *)", "Bash(git switch *)", "Bash(git rebase *)",
         "Bash(git merge *)", "Bash(git reset *)", "Bash(git pull *)", "Bash(git fetch *)", "Bash(gh *)"],

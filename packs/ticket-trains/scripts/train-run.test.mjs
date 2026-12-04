@@ -151,6 +151,9 @@ test("sessions are sandboxed: localhost only, no secrets, no git history moves, 
   for (const d of ["WebFetch", "WebSearch", "Read(**/.env)", "Bash(git push *)", "Bash(git commit *)", "Bash(git reset *)"]) assert.ok(s.permissions.deny.includes(d), d);
   assert.equal(s.sandbox.excludedCommands, undefined, "nothing runs outside the sandbox");
   assert.ok(!s.permissions.allow.some((a) => /codex|Bash\(/i.test(a)), "no command is allowed past the sandbox");
+  // Found by the first real-project trial: without a plain Bash allow, dontAsk refused every heredoc holding a brace (stop.json,
+  // the return report). Bash stays inside the sandbox because unsandboxed commands are off.
+  assert.ok(s.permissions.allow.includes("Bash"), "sandboxed shell commands are allowed, or dontAsk refuses some of them");
 });
 
 test("the next ticket is an interrupted one, then the first ready pending one", () => {
