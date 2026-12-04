@@ -10,13 +10,14 @@ Values written `<LIKE_THIS>` come from the Project facts block in `CLAUDE.md`.
 
 Invoked as `/ticket-train-triage <train>`. Run it in a fresh session (`/clear` first).
 
-The middle step of **create → triage → run**. It runs the full `/triage` on each queued ticket while the owner can
-still answer, turns every open point into a recorded question, and asks them one at a time. The run then treats the
-answers as facts. An unattended run that hits a question can only block, so questions are settled here.
+The second half of the planning session in **create → triage → run → review**. It runs the full `/triage` on each
+queued ticket while the owner can still answer, turns every open point into a recorded question, and asks them one at
+a time. The run then treats the answers as facts. An unattended run that hits a question can only stop that ticket,
+so questions are settled here. After a run, it is also where the owner answers the questions the run stopped on.
 
-**Triage ships nothing.** No branch, no code, no merge, no ticket transition. Its writes are the state file, ticket
-comments, and (per `/triage`'s own rule) ticket op **create** for an independent adjacent gap.
-`/ticket-train-run <train>` stays the only ship approval.
+**Triage ships nothing.** No branch, no code, no merge, no ticket transition. Its writes are the state file, the
+ticket copies in `.claude/state/<ticket>/`, ticket comments, and (per `/triage`'s own rule) ticket op **create** for
+an independent adjacent gap. Nothing merges except in the owner's review (`/ticket-train-review`).
 
 State: `.claude/state/trains/<train>.json`, changed only through the helper:
 
@@ -40,9 +41,9 @@ Read the summary. Missing file → stop and list the trains in `.claude/state/tr
 | `pending`, no `triage`, or `triage_gaps` not empty | Full triage (Step 2) |
 | `pending`, triaged, but a commit on `origin/<MAIN_BRANCH>` newer than `triage.date` touched a file in `triage.files` (`git log --since=<date> origin/<MAIN_BRANCH> -- <files>`) | Re-validate: `/triage` Steps 2–4 only; a new comment and question only if a finding changed |
 | `awaiting_answer`, or `blocked` with a reason starting `question` | Step 3 |
-| `blocked`, reason starting `own gate failing` (the circuit breaker) | Step 3, question `nc1` |
-| any ticket, while the train's `halt` is set | Step 3, question `halt<n>` on the ticket that set it |
-| `done`, `needs_verify`, other `blocked` | Untouched |
+| `blocked` by the run for a reason that isn't a question (`post-op did not finish`, `not committed: …`, `session failed in …`, a branch that exists or moved) | Step 3, question `nc1` |
+| any ticket, while the train's `halt` is set (only trains run before kit 1.14.0 set it) | Step 3, question `halt1` |
+| `review`, `done`, `needs_verify`, `blocked` with `set aside at review` or `dropped by owner` | Untouched |
 
 Print the plan (full triage / re-validate / waiting on the owner), then continue without asking. Steps 1–2 are
 unattended.
@@ -54,8 +55,10 @@ acceptance-and-proof contract with its threat-model line, the independent pre-co
 (which writes `.claude/state/<ticket>/triage.md`). Then:
 
 1. **Comment.** Ticket op **comment** `<ticket>`, first line `TRAIN TRIAGE (<train>): <ticket> — <date>`, then
-   the summary, the questions raised and the contract's row IDs. It tells the run's re-validation apart from this
-   triage.
+   the summary, the questions raised and the contract's row IDs.
+   **Save the ticket for the run**, which has no tracker access: write `.claude/state/<ticket>/ticket.md` with the
+   ticket as ticket op **get** returned it (description, comments and links), then the triage comment. Rename an
+   older copy to `ticket.<date>.md` first.
 2. **Record**, in one update to the ticket:
    - `triage`: `{ "date", "status": "DONE|DONE_WITH_CONCERNS|BLOCKED|NEEDS_CONTEXT", "premise": "Reproduces|Does not reproduce|n/a (feature)", "files": [<blast-radius files>], "summary": "<two lines: the fix, and what the sweeps changed about scope>" }`.
    - `contract`: every row, copied **verbatim** from `.claude/state/<ticket>/triage.md` (the tracker's copy may have
@@ -141,10 +144,9 @@ Questions the run raises, asked the same way:
 
 | ID | Raised when | Options (each with a pro and a con) |
 |---|---|---|
-| `nc1` | the circuit breaker: an own gate the run couldn't make pass (show its output and the kept branch) | **continue** on the kept work; **re-scope** the notes or contract first; **drop** (stays blocked) |
-| `cr-e<n>` | post-op ended `escalate` (round rule 6). Name the cause: an open needs-owner finding, or a redesign note waiting for the owner (round rule 10) | those the escalation carries: **the product decision**, or the redesign note's choices in its order (**remove** / **reuse** / **one closed shape**). Never offer shipping a must-fix |
-| `pr-f<n>` | `/peer-review` left a verified finding unresolved, or a `NEEDS-OWNER` one (show the finding, its evidence, the snapshot hash) | **new approach** / **re-scope** keeping every unresolved row / **stop** (stays blocked) |
-| `halt<n>` | a merge broke `<MAIN_BRANCH>` and the run stopped. Before asking, check the fix-forward ticket merged and the deploy is live (`/verify` post-merge half) | **resume** the train / **stay halted** |
+| `s<n>` | the run stopped the ticket (its `stop.json`, or a post-op `escalate`). Show the question as the run wrote it, its context, and the kept checkpoint | the run's own options, each with its pro and con, and its recommendation marked as the run's. Never offer shipping a must-fix |
+| `nc1` | the run blocked the ticket for a reason that isn't a question (show the reason, `.claude/state/<ticket>/` notes and the kept branch) | **continue** on the kept work; **re-scope** the notes or contract first; **drop** (stays blocked) |
+| `halt1` | the train is halted by an older run (show `halt`). Before asking, check `<MAIN_BRANCH>` is healthy | **resume** the train / **stay halted** |
 
 ## Step 4: Record each answer as it arrives
 
@@ -154,16 +156,13 @@ Questions the run raises, asked the same way:
 3. A `pr1` answer sets `peer_review` to `run` or `skip`.
 4. **Re-entry.** A ticket returns to `pending` only when no blocking question is open (the helper enforces it):
    - `awaiting_answer`, or blocked on a `question q<n>`: back to `pending`.
+   - `s<n>`: `pending`. The next run resumes on the checkpoint, in the phase it stopped in, with the answer in its
+     session's ticket context.
    - `nc1` **continue** or **re-scope**: `pending`, keeping `blocked_work` and `open_findings`; the run resumes on the
      checkpoint and must still fix every open finding. **drop**: stays `blocked`, reason
-     `dropped by owner after circuit breaker — <why>`.
-   - `cr-e<n>`: `pending`; the run applies the answer on the checkpoint and continues the rounds.
-   - `pr-f<n>` (unresolved peer finding): `pending` only with an owner-chosen new approach or re-scope that keeps
-     every unresolved contract row and every open finding. Never erase the evidence (`open_findings`,
-     `blocked_work`, `.claude/state/<ticket>/peer-review.json`), never relabel a finding to pass it, never mark the
-     ticket done. **stop** leaves it `blocked` with the decision recorded.
-   - `halt<n>` **resume**: train update `{"halt": null}`.
-   - A dropped ticket: `blocked`, reason `dropped by owner at triage — <why>`.
+     `dropped by owner — <why>`.
+   - A dropped ticket: `blocked`, reason `dropped by owner — <why>`.
+   - `halt1` **resume**: train update `{"halt": null}`.
 5. A candidate the owner queues: append a create-style entry at the stated position (train update with the whole
    `queue`; it must arrive `pending`), after checking no other train holds it, then give it a full Step 2 triage.
 6. For each answer that changed scope, ticket op **comment** `<ticket>`, first line
@@ -172,7 +171,8 @@ Questions the run raises, asked the same way:
 ## Step 5: Report
 
 When every `pending` ticket has a triage record with no gaps and no blocking question is open, train update
-`{"triaged": "<date>"}`. The run refuses to start a `triage_required` train without it.
+`{"triaged": "<date>"}`, and on the first triage also `planning.ended` (`date -u +%FT%TZ`; send the whole `planning`
+object). The run refuses to start a `triage_required` train without `triaged`.
 
 ```
 TRAIN TRIAGE: <train> (<date>)
@@ -181,7 +181,7 @@ TRAIN TRIAGE: <train> (<date>)
   <ticket>  blocked          dropped by owner — <why>
 Candidates not queued: <key (after <ticket>) — why> | none
 Ready to run: yes | no — <what is missing>
-Next: /clear, then /ticket-train-run <train>
+Next: /ticket-train-run <train>   (checks the train and prints the terminal command that starts the run)
 Owner action: none | answer <N> waiting questions: /ticket-train-triage <train>
 ```
 

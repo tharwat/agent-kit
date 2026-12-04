@@ -29,8 +29,7 @@ normally. Don't ask for it and don't run it to satisfy this command. The one exc
 - **The PR base is always `<MAIN_BRANCH>`.** Verify it before merging.
 - **Never push or commit to `<MAIN_BRANCH>` directly, and never force-push anything.**
 - **No admin override.** Bypassing branch protection is Owner-Kept Gate G4.
-- **No merge without the owner's explicit yes** (G3), unless this run is a step of an approved ticket train
-  (ticket-trains pack).
+- **No merge without the owner's explicit yes** (G3), every time. An unattended run never runs `/discharge`.
 
 ---
 
@@ -180,8 +179,7 @@ Packs may add checks here: see the section for this command in each installed `.
 With `🕒 DEFERRED`, the question says so plainly: "Verify: deferred. It can't be checked safely before merge; after
 merge I check <log line + query>."
 
-No yes → leave the PR open, report `Merged: — held for owner`, stop. When the ticket-trains pack is installed and this
-run is inside `/ticket-train-run`, invoking the run is the yes for that train's queue only.
+No yes → leave the PR open, report `Merged: — held for owner`, stop.
 
 **If `<HAS_CI>` is true:**
 
