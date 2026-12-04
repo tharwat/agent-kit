@@ -14,6 +14,8 @@ before that review.
   check that needs a live service or a secret is not run: record it in `set-aside.md` as `not run (unattended)`,
   with what it would have checked. Never fake it.
 - Open or source a `.env` or other secret file. Tests run on the values they set for themselves.
+- Send code to an outside review engine. Codex can't run here: a review step that would use it records the engine as
+  unavailable (the commands' own skipped-row wording) and lists it in `set-aside.md` as `not run (unattended)`.
 - Commit, push, switch branches, rebase, reset or merge. The runner commits a finished ticket; your work stays
   uncommitted on the branch you start on. `git add -N` a new file so the fingerprint sees it.
 - Change the train's state file. The runner owns it.

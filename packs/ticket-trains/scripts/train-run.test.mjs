@@ -56,6 +56,23 @@ if (action === "edit") {
   fs.appendFileSync("app.js", "// half done " + ticket + "\\n");
   fs.writeFileSync(dir + "/stop.json", JSON.stringify({ phase: "operate", question: "Should minors be screened here?", context: "app.js:2",
     options: [{ option: "screen", pro: "safe", con: "slower" }, { option: "skip", pro: "fast", con: "risk" }], recommendation: "screen" }));
+} else if (action === "rename") {
+  fs.renameSync("app.js", "main.js");
+  cp.execFileSync("git", ["add", "-N", "main.js"]);
+  fs.writeFileSync(dir + "/stop.json", JSON.stringify({ phase: "operate", question: "Keep the new name?", context: "main.js",
+    options: [{ option: "keep", pro: "a", con: "b" }, { option: "revert", pro: "c", con: "d" }], recommendation: "keep" }));
+} else if (action === "docs") {
+  fs.mkdirSync("docs", { recursive: true });
+  fs.writeFileSync("docs/guide.md", "# guide\\n");
+} else if (action === "clean-docs") {
+  fs.writeFileSync(dir + "/post-op.md", "Fingerprint: none (no reviewable change)\\nResult: clean\\n");
+} else if (action === "maxturns") { out(false, "max turns"); console.log(JSON.stringify({ type: "result", subtype: "error_max_turns", is_error: true, result: "max turns", session_id: "s" })); process.exit(1);
+} else if (action === "sleep") {
+  fs.appendFileSync("app.js", "// working " + ticket + "\\n");
+  fs.writeFileSync(process.env.FAKE_CALLS + ".sleeping", "1");
+  setTimeout(() => { out(true, "late"); process.exit(0); }, 30000);
+  process.on("SIGINT", () => process.exit(130));
+  return;
 } else if (action === "silent") {
   // post-op ended its session with no end state
 } else if (action === "fail") { out(false, "usage limit reached"); process.exit(1); }
@@ -113,6 +130,7 @@ const calls = (r) => (existsSync(r.calls) ? readFileSync(r.calls, "utf8").trim()
 // ------------------------------------------------------------ pure helpers
 
 test("branch names come from the prefix, the key and a short slug", () => {
+  assert.equal(branchName("none", "ABC-12", "Fix the thing"), "abc-12-fix-the-thing");
   assert.equal(slug("Fix: the  Thing (again)!"), "fix-the-thing-again");
   assert.equal(branchName("feature/", "ABC-12", "Fix the thing"), "feature/abc-12-fix-the-thing");
   assert.equal(branchName("feature/", "#42", "x"), "feature/42-x");
@@ -125,6 +143,8 @@ test("sessions are sandboxed: localhost only, no secrets, no git history moves, 
   assert.equal(s.sandbox.allowUnsandboxedCommands, false);
   assert.deepEqual(s.sandbox.network.allowedDomains, ["localhost", "127.0.0.1"]);
   for (const d of ["WebFetch", "WebSearch", "Read(**/.env)", "Bash(git push *)", "Bash(git commit *)", "Bash(git reset *)"]) assert.ok(s.permissions.deny.includes(d), d);
+  assert.equal(s.sandbox.excludedCommands, undefined, "nothing runs outside the sandbox");
+  assert.ok(!s.permissions.allow.some((a) => /codex|Bash\(/i.test(a)), "no command is allowed past the sandbox");
 });
 
 test("the next ticket is an interrupted one, then the first ready pending one", () => {
@@ -150,6 +170,13 @@ test("check refuses a dirty tree, an untriaged train and a missing branch prefix
   assert.match(p, /isn't triaged/);
   assert.match(p, /branch_prefix is missing/);
   assert.equal(calls(r).length, 0, "check starts no session");
+});
+
+test("check names a ticket left in progress by the older in-session run", () => {
+  const r = repo({ tickets: [ticket("ABC-1", { state: "in_progress", branch: "feature/abc-1-x" })] });
+  const c = runner(r, "check", "night");
+  assert.equal(c.status, 1);
+  assert.match(JSON.parse(c.stdout).problems.join("\n"), /ABC-1 is in_progress from the in-session run/);
 });
 
 test("a clean ticket ends in review, committed on its own branch, with one fresh session per command", () => {
@@ -266,4 +293,77 @@ test("a second run waits for the first: the run lock", () => {
   assert.equal(out.status, 1);
   assert.match(out.stdout, /another run holds/);
   assert.equal(calls(r).length, 0);
+});
+
+test("a renamed file (git add -N) is kept whole in the checkpoint", () => {
+  const r = repo({ plan: { "/operate": "rename" } });
+  const out = runner(r, "run", "night");
+  assert.equal(out.status, 0, out.stdout + out.stderr);
+  const t = state(r).queue[0];
+  assert.equal(t.state, "blocked");
+  const files = git(r.work, "show", "--name-status", "--format=", t.blocked_work.commit);
+  assert.match(files, /main\.js/);
+  assert.match(files, /app\.js/);
+  assert.equal(git(r.work, "status", "--porcelain"), "");
+});
+
+test("a docs-only ticket that post-op calls clean is committed, but only while it is still docs-only", () => {
+  const r = repo({ tickets: [ticket("ABC-1"), ticket("ABC-2")], plan: { "/operate ABC-1": "docs", "/post-op ABC-1": "clean-docs", "/operate ABC-2": "edit", "/post-op ABC-2": "clean-docs" } });
+  assert.equal(runner(r, "run", "night").status, 0);
+  const [a, b] = state(r).queue;
+  assert.equal(a.state, "review");
+  assert.match(git(r.work, "show", "--stat", "--format=", a.run.commit), /docs\/guide\.md/);
+  assert.equal(b.state, "blocked");
+  assert.match(b.reason, /called this docs-only, but the tree has reviewable changes/);
+});
+
+test("a session that fails on its ticket (max turns) blocks that ticket and the run goes on", () => {
+  const r = repo({ tickets: [ticket("ABC-1"), ticket("ABC-2")], plan: { "/operate ABC-1": "maxturns", "/operate ABC-2": "edit", "/post-op ABC-2": "clean" } });
+  const out = runner(r, "run", "night");
+  assert.equal(out.status, 0, out.stdout + out.stderr);
+  const [a, b] = state(r).queue;
+  assert.equal(a.state, "blocked");
+  assert.match(a.reason, /^session failed in operate/);
+  assert.equal(b.state, "review");
+});
+
+test("a kept branch that moved blocks only its ticket", () => {
+  const r = repo({ tickets: [ticket("ABC-1"), ticket("ABC-2")], plan: { "/operate ABC-1": "stop", "/operate ABC-2": "stop" } });
+  runner(r, "run", "night");
+  const s = state(r); const t = s.queue[0];
+  t.questions[0].answer = "screen"; t.decisions.push({ id: "s1", decision: "screen", by: "owner", date: "2026-01-02" });
+  t.state = "pending"; t.reason = null;
+  const q2 = s.queue[1]; q2.questions[0].answer = "screen"; q2.decisions.push({ id: "s1", decision: "screen", by: "owner", date: "2026-01-02" });
+  q2.state = "pending"; q2.reason = null;
+  writeFileSync(join(r.work, ".claude/state/trains/night.json"), JSON.stringify(s));
+  git(r.work, "checkout", "-q", t.branch);
+  git(r.work, "commit", "-q", "--allow-empty", "-m", "owner's own commit");
+  git(r.work, "checkout", "-q", "main");
+  writeFileSync(r.planFile, JSON.stringify({ "/operate": "edit", "/post-op": "clean", "/ticket-train-report": "report" }));
+  assert.equal(runner(r, "run", "night").status, 0);
+  const [a, b] = state(r).queue;
+  assert.equal(a.state, "blocked");
+  assert.match(a.reason, /moved since its checkpoint/);
+  assert.equal(b.state, "review");
+});
+
+test("SIGTERM to the runner stops the session, keeps the work and releases the lock", async () => {
+  const r = repo({ tickets: [ticket("ABC-1"), ticket("ABC-2")], plan: { "/operate ABC-1": "sleep" } });
+  const { spawn } = await import("node:child_process");
+  const child = spawn(process.execPath, [".claude/scripts/train-run.mjs", "run", "night"], { cwd: r.work,
+    env: { ...process.env, TRAIN_RUN_CLAUDE: r.fake, FAKE_PLAN: r.planFile, FAKE_CALLS: r.calls } });
+  let out = ""; child.stdout.on("data", (d) => { out += d; });
+  const t0 = Date.now();
+  while (!existsSync(r.calls + ".sleeping")) { assert.ok(Date.now() - t0 < 20000, "the session never started"); await new Promise((res) => setTimeout(res, 50)); }
+  child.kill("SIGTERM");
+  const code = await new Promise((res) => child.on("close", res));
+  assert.equal(code, 3, out);
+  assert.ok(Date.now() - t0 < 25000, "the runner did not wait out the session");
+  assert.match(out, /stop received/);
+  const [a, b] = state(r).queue;
+  assert.equal(a.state, "in_progress");
+  assert.ok(a.run.checkpoint, "the work is in a checkpoint");
+  assert.equal(b.state, "pending", "no further ticket started");
+  assert.ok(existsSync(join(r.work, ".claude/state/trains/night.json.run.lock.released")));
+  assert.ok(!calls(r).some((c) => c.prompt.startsWith("/ticket-train-report")), "no report after a stop");
 });

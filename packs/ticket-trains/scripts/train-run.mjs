@@ -9,28 +9,32 @@
 //
 // Per ticket: a branch from origin/<base>, then one fresh headless session per command (/operate, then /post-op),
 // each in Claude Code's sandbox (writes only inside the repo, network only to localhost, no MCP servers, no secret
-// files). A clean, covered post-op ends the ticket in `review`, committed on its branch (local only). A session that
+// files, nothing run outside the sandbox: an outside review engine such as Codex waits for the owner's review). A clean, covered post-op ends the ticket in `review`, committed on its branch (local only). A session that
 // writes .claude/state/<ticket>/stop.json stops the ticket: its work is kept in a local checkpoint commit, its
 // question goes to the owner, and the run moves on. At the end one more fresh session writes the return report.
 //
 // State goes through train-state.mjs (locked, validated). A run holds <state>.run.lock while it runs; it is released by
 // rename. Nothing here deletes a file, discards a change or rewrites history beyond its own local checkpoint commits.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readJson, summarize, triageGaps, updateFile } from "./train-state.mjs";
+import { CHECKPOINT_KIND, readJson, summarize, triageGaps, updateFile } from "./train-state.mjs";
 
 export const PHASES = Object.freeze(["operate", "post-op"]);
 export const RULES_FILE = ".claude/ticket-trains/run-rules.md";
 export const KIT_TOOLS = ".claude/scripts/kit-tools.mjs";
 const SESSION_TIMEOUT_MS = Number(process.env.TRAIN_RUN_SESSION_TIMEOUT_MS) || 4 * 60 * 60_000;
 const POST_OP_CONTINUES = 2;
-const CHECKPOINT_KIND = "WIP checkpoint — blocked";
+// A session that fails this way failed on its ticket (too long, too many turns): that ticket is blocked and the run
+// moves on. Any other failure (an API error, a usage limit, a crash) is the environment: the run stops, and the same
+// command resumes it.
+const TICKET_FAILURES = ["error_max_turns"];
 
 class Stop extends Error {}
 let stopRequested = false;
+let currentChild = null;
 
 // ---------------------------------------------------------------- small helpers
 
@@ -51,7 +55,9 @@ export function slug(title) {
 }
 
 export function branchName(prefix, key, title) {
-  return `${prefix}${key.toLowerCase().replace(/^#/, "")}-${slug(title)}`;
+  // BRANCH_PREFIX `none` means no prefix (as kit_facts reads it).
+  const p = prefix === "none" ? "" : prefix;
+  return `${p}${key.toLowerCase().replace(/^#/, "")}-${slug(title)}`;
 }
 
 function dirtyPaths() {
@@ -62,7 +68,9 @@ function dirtyPaths() {
   for (let i = 0; i < parts.length; i++) {
     const entry = parts[i];
     paths.push(entry.slice(3));
-    if (entry[0] === "R" || entry[0] === "C") paths.push(parts[++i]);
+    // A rename or copy carries its source as the next entry, in either status column (a `git add -N` file shows its
+    // rename in the second one).
+    if ("RC".includes(entry[0]) || "RC".includes(entry[1])) paths.push(parts[++i]);
   }
   return paths;
 }
@@ -98,6 +106,7 @@ export function problems(train, { claude = process.env.TRAIN_RUN_CLAUDE || "clau
   if (state.halt != null) out.push(`train ${train} is halted: ${state.halt}`);
   if (!text(state.rules.branch_prefix)) out.push(`rules.branch_prefix is missing (a train made before kit 1.14.0): add it with node .claude/scripts/train-state.mjs update ${path} train <revision> '{"rules": {...the current rules, "branch_prefix": "<BRANCH_PREFIX>"}}'`);
   if (!nextTicket(state)) out.push("no ticket is ready to run (none pending without gaps or open blocking questions)");
+  for (const t of state.queue) if (t.state === "in_progress" && t.run == null) out.push(`${t.key} is in_progress from the in-session run of kit 1.13 or older: check its branch, then block it and re-triage it (node .claude/scripts/train-state.mjs update ${path} ${t.key} <revision> '{"state": "blocked", "reason": "left by the old run"}')`);
   if (git(["check-ignore", "-q", path], { allowFail: true }).ok === false) out.push(".claude/state/ is not gitignored: the run's own records would dirty the tree");
   const dirty = dirtyPaths();
   if (dirty.length) out.push(`the working tree is not clean (commit or stash first): ${dirty.slice(0, 5).join(", ")}${dirty.length > 5 ? ", …" : ""}`);
@@ -111,19 +120,27 @@ export function problems(train, { claude = process.env.TRAIN_RUN_CLAUDE || "clau
 
 function text(v) { return typeof v === "string" && v.trim().length > 0; }
 
+// Stopping: Ctrl-C reaches the session and the runner together; a SIGTERM sent to the runner alone is passed on to
+// the session. Either way the runner keeps the current work in a checkpoint, records the run and releases its lock.
+function onSignal(log) {
+  stopRequested = true;
+  log(`${now()} stop received: keeping the current work and stopping`);
+  if (currentChild && currentChild.exitCode == null) currentChild.kill("SIGINT");
+}
+
 // ---------------------------------------------------------------- one headless session
 
 // Sandbox and permissions for every session. Writes stay inside the repo, the network is closed except localhost,
-// secret files can't be read, and git history moves only through this runner. Codex, when the project's review uses
-// it, runs outside the sandbox in its own read-only mode.
+// secret files can't be read, git history moves only through this runner, and nothing runs outside the sandbox. An
+// outside review engine (Codex) therefore reports unavailable here; the owner's review can run /peer-review.
 export function sessionSettings() {
   return {
     sandbox: {
-      enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, excludedCommands: ["codex"],
+      enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
       network: { allowedDomains: ["localhost", "127.0.0.1"], allowLocalBinding: true },
     },
     permissions: {
-      allow: ["Read", "Edit", "Write", "Glob", "Grep", "Agent", "Task", "TodoWrite", "Skill", "Workflow", "Bash(codex exec *)"],
+      allow: ["Read", "Edit", "Write", "Glob", "Grep", "Agent", "Task", "TodoWrite", "Skill", "Workflow"],
       deny: ["WebFetch", "WebSearch", "Read(**/.env)", "Read(**/.env.*)", "Read(**/*.pem)", "Read(**/*.key)",
         "Bash(git push *)", "Bash(git commit *)", "Bash(git checkout *)", "Bash(git switch *)", "Bash(git rebase *)",
         "Bash(git merge *)", "Bash(git reset *)", "Bash(git pull *)", "Bash(git fetch *)", "Bash(gh *)"],
@@ -160,14 +177,16 @@ function parseResult(file) {
   }
   const u = result?.usage ?? {};
   return {
-    sessionId, isError: result == null || result.is_error === true || result.subtype !== "success",
+    sessionId, subtype: result?.subtype ?? null, isError: result == null || result.is_error === true || result.subtype !== "success",
     message: result?.result ?? result?.subtype ?? "no result from the session",
     usage: { input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, cache_read: u.cache_read_input_tokens ?? 0,
       cache_write: u.cache_creation_input_tokens ?? 0, cost_usd: result?.total_cost_usd ?? null },
   };
 }
 
-export function runSession({ train, key, phase, prompt, system, resume, claude = process.env.TRAIN_RUN_CLAUDE || "claude" }) {
+// Runs one headless session and resolves with its record and how it ended: `ok`, `ticket` (failed on its ticket),
+// `environment` (failed for another reason) or `interrupted` (the owner stopped the run).
+export async function runSession({ train, key, phase, prompt, system, resume, claude = process.env.TRAIN_RUN_CLAUDE || "claude" }) {
   mkdirSync(logDir(train), { recursive: true });
   const n = readdirSync(logDir(train)).filter((f) => f.startsWith(`${key}-${phase}-`)).length + 1;
   const log = join(logDir(train), `${key}-${phase}-${n}.jsonl`);
@@ -177,16 +196,27 @@ export function runSession({ train, key, phase, prompt, system, resume, claude =
   if (resume) args.push("--resume", resume);
   const started = now();
   const fd = openSync(log, "w");
-  let p;
+  let timedOut = false, code, signal;
   try {
-    p = spawnSync(claude, args, { stdio: ["ignore", fd, fd], timeout: SESSION_TIMEOUT_MS, env: { ...process.env, AGENT_KIT_UNATTENDED: "1" } });
-  } finally { closeSync(fd); }
+    ({ code, signal } = await new Promise((resolve) => {
+      const child = spawn(claude, args, { stdio: ["ignore", fd, fd] });
+      currentChild = child;
+      const timer = setTimeout(() => { timedOut = true; child.kill("SIGTERM"); }, SESSION_TIMEOUT_MS);
+      child.on("error", () => { clearTimeout(timer); resolve({ code: 127, signal: null }); });
+      child.on("close", (c, sig) => { clearTimeout(timer); resolve({ code: c, signal: sig }); });
+    }));
+  } finally { currentChild = null; closeSync(fd); }
   const r = parseResult(log);
-  const interrupted = p.signal != null;
-  const failed = interrupted || p.status !== 0 || r.isError;
+  const failed = code !== 0 || signal != null || r.isError;
+  const kind = stopRequested ? "interrupted"
+    : timedOut ? "ticket"
+    : !failed ? "ok"
+    : TICKET_FAILURES.includes(r.subtype) ? "ticket"
+    : signal != null ? "interrupted" : "environment";
+  const message = timedOut ? `the session ran past ${Math.round(SESSION_TIMEOUT_MS / 60_000)} minutes` : kind === "interrupted" ? "the session was interrupted" : r.message;
   return {
-    record: { phase, started, ended: now(), session_id: r.sessionId, log, outcome: interrupted ? `interrupted (${p.signal})` : failed ? "failed" : "finished", usage: r.usage },
-    interrupted, failed, message: interrupted ? `the session was interrupted (${p.signal})` : r.message, sessionId: r.sessionId,
+    record: { phase, started, ended: now(), session_id: r.sessionId, log, outcome: kind === "ok" ? "finished" : `${kind}: ${String(message).slice(0, 120)}`, usage: r.usage },
+    kind, message, sessionId: r.sessionId,
   };
 }
 
@@ -245,11 +275,17 @@ function stopQuestion(t, stop) {
 
 // ---------------------------------------------------------------- one ticket
 
+// The kept branch has commits the run didn't make: the ticket waits for the owner, and the run goes on.
+function moved(train, t, branch) {
+  update(train, t.key, { state: "blocked", reason: `branch ${branch} moved since its checkpoint: check it, then re-triage` });
+  return "skipped";
+}
+
 function prepareBranch(train, t, base) {
   if (t.state === "in_progress" && t.run?.checkpoint) {
     // An interrupted run: back to its branch, and its checkpoint back into uncommitted work.
     git(["checkout", "-q", t.branch]);
-    if (git(["rev-parse", "HEAD"]).out !== t.run.checkpoint) throw new Stop(`${t.key}: ${t.branch} moved since its checkpoint; check it by hand`);
+    if (git(["rev-parse", "HEAD"]).out !== t.run.checkpoint) return moved(train, t, t.branch);
     git(["reset", "-q", "--soft", "HEAD~1"]);
     update(train, t.key, { run: { ...t.run, checkpoint: null } });
     return;
@@ -259,7 +295,7 @@ function prepareBranch(train, t, base) {
     // Back from the owner's answer: the kept work continues where it stopped.
     const w = t.blocked_work;
     git(["checkout", "-q", w.branch]);
-    if (git(["rev-parse", "HEAD"]).out !== w.commit) throw new Stop(`${t.key}: ${w.branch} moved since its checkpoint; check it by hand`);
+    if (git(["rev-parse", "HEAD"]).out !== w.commit) return moved(train, t, w.branch);
     if (w.checkpointed) git(["reset", "-q", "--soft", "HEAD~1"]);
     update(train, t.key, { state: "in_progress", reason: null, blocked_work: { ...w, resumed_at: now() },
       run: { ...(t.run ?? { sessions: [] }), phase: t.run?.phase ?? "operate", checkpoint: null } });
@@ -271,7 +307,7 @@ function prepareBranch(train, t, base) {
     return "skipped";
   }
   git(["checkout", "-q", "-b", branch, `origin/${base}`]);
-  update(train, t.key, { state: "in_progress", branch, run: { phase: "operate", commit: null, checkpoint: null, sessions: [] } });
+  update(train, t.key, { state: "in_progress", branch, run: { phase: "operate", commit: null, checkpoint: null, sessions: t.run?.sessions ?? [] } });
 }
 
 function postOpRecord(key) {
@@ -283,11 +319,21 @@ function postOpRecord(key) {
 }
 
 function commitTicket(train, t, base, fingerprint) {
-  if (!dirtyPaths().length) return { error: "post-op ended clean but the ticket changed nothing" };
-  if (!/^[0-9a-f]{64}$/.test(fingerprint ?? "")) return { error: `post-op's record has no usable fingerprint (${fingerprint ?? "none"})` };
-  const cov = spawnSync("node", [KIT_TOOLS, "covered", "--hash", fingerprint, "--base", `origin/${base}`], { encoding: "utf8" });
-  if (cov.status !== 0) return { error: `the tree is not the one post-op reviewed (${(cov.stderr || cov.stdout).trim().split("\n").pop()})` };
-  git(["add", "-u"]);
+  const changed = dirtyPaths();
+  if (!changed.length) return { error: "post-op ended clean but the ticket changed nothing" };
+  const tool = (args) => spawnSync("node", [KIT_TOOLS, ...args, "--base", `origin/${base}`], { encoding: "utf8" });
+  const last = (p) => (p.stderr || p.stdout).trim().split("\n").pop();
+  if (/^none\b/.test(fingerprint ?? "")) {
+    // post-op found nothing reviewable (docs only). Commit only if that is still true of the tree.
+    const fp = tool(["fingerprint"]);
+    if (fp.status === 0 || !/empty diff/.test(last(fp))) return { error: `post-op called this docs-only, but the tree has reviewable changes (${fp.status === 0 ? "fingerprint " + fp.stdout.trim() : last(fp)})` };
+    git(["add", "--", ...changed]);
+  } else {
+    if (!/^[0-9a-f]{64}$/.test(fingerprint ?? "")) return { error: `post-op's record has no usable fingerprint (${fingerprint ?? "none"})` };
+    const cov = tool(["covered", "--hash", fingerprint]);
+    if (cov.status !== 0) return { error: `the tree is not the one post-op reviewed (${last(cov)})` };
+    git(["add", "-u"]);
+  }
   const msg = `${t.key}: ${t.title}\n\nUnattended run of train ${train}. /post-op ended clean on this tree.\nNot yet reviewed by the owner: /ticket-train-review ${train} ${t.key}`;
   const c = git(["commit", "-q", "-m", msg], { allowFail: true });
   if (!c.ok) throw new Stop(`${t.key}: the commit failed (${c.err.split("\n").pop()}); the work is uncommitted on ${t.branch}`);
@@ -295,28 +341,32 @@ function commitTicket(train, t, base, fingerprint) {
 }
 
 // Returns "review", "question" or "failed" (a block that isn't a question). Throws Stop to end the whole run.
-function runTicket(train, start, base, rules) {
+async function runTicket(train, start, base, rules) {
   if (prepareBranch(train, start, base) === "skipped") return "failed";
   let t = ticketOf(train, start.key);
   let phase = t.run.phase;
   while (phase !== "finished") {
     const system = `${rules}\n\n${ticketContext(train, t)}`;
     const before = phase === "post-op" ? postOpRecord(t.key).mtime : 0;
-    let s = runSession({ train, key: t.key, phase, prompt: `/${phase} ${t.key}`, system });
+    let s = await runSession({ train, key: t.key, phase, prompt: `/${phase} ${t.key}`, system });
     let sessions = [...t.run.sessions, s.record];
     update(train, t.key, { run: { ...t.run, sessions } });
     // post-op may end its session before an end state; the same session continues, at most twice.
-    for (let i = 0; phase === "post-op" && !s.failed && !existsSync(join(ticketDir(t.key), "stop.json"))
+    for (let i = 0; phase === "post-op" && s.kind === "ok" && !existsSync(join(ticketDir(t.key), "stop.json"))
       && !(postOpRecord(t.key).mtime > before && postOpRecord(t.key).result) && i < POST_OP_CONTINUES; i++) {
-      s = runSession({ train, key: t.key, phase, prompt: `Continue /post-op ${t.key} to its end state (clean or escalate), under the same rules.`, system, resume: s.sessionId });
+      s = await runSession({ train, key: t.key, phase, prompt: `Continue /post-op ${t.key} to its end state (clean or escalate), under the same rules.`, system, resume: s.sessionId });
       sessions = [...sessions, s.record];
       update(train, t.key, { run: { ...ticketOf(train, t.key).run, sessions } });
     }
     t = ticketOf(train, t.key);
-    if (s.interrupted || s.failed || stopRequested) {
+    if (s.kind === "interrupted" || s.kind === "environment" || stopRequested) {
       const cp = checkpoint(t.key, `WIP checkpoint — interrupted (${phase})`);
       update(train, t.key, { run: { ...t.run, checkpoint: cp.made ? cp.commit : null }, result: `interrupted in ${phase}: ${String(s.message).slice(0, 200)}` });
-      throw new Stop(`${t.key}: the ${phase} session ${s.failed && !s.interrupted ? "failed" : "was interrupted"} (${String(s.message).slice(0, 200)}). Run the same command again to resume this ticket.`);
+      throw new Stop(`${t.key}: the ${phase} session ${s.kind === "environment" ? "failed" : "was interrupted"} (${String(s.message).slice(0, 200)}). Run the same command again to resume this ticket.`);
+    }
+    if (s.kind === "ticket") {
+      block(train, t, { reason: `session failed in ${phase}: ${String(s.message).slice(0, 160)}` });
+      return "failed";
     }
     const stop = readStop(t.key);
     if (stop) {
@@ -335,7 +385,7 @@ function runTicket(train, start, base, rules) {
       return "failed";
     }
     if (/^escalate/.test(rec.result)) {
-      const q = stopQuestion(t, readStop(t.key) ?? { question: `/post-op ended escalate on ${t.key} without a stop file. Its escalation is in .claude/state/${t.key}/review-rounds.md. How should it continue?`,
+      const q = stopQuestion(t, { question: `/post-op ended escalate on ${t.key} without a stop file. Its escalation is in .claude/state/${t.key}/review-rounds.md. How should it continue?`,
         context: `.claude/state/${t.key}/review-rounds.md`, options: ["apply the escalation's recommendation as written (+ keeps the work moving; − read it first)", "drop the ticket (+ no more spend; − the work waits on its branch)"],
         recommendation: "read the escalation, then answer it in your own words" });
       block(train, t, { reason: `question ${q.id}: post-op escalated`, question: q });
@@ -360,15 +410,13 @@ function takeLock(path) {
   return () => { try { renameSync(lock, `${lock}.released`); } catch { process.stderr.write(`train-run: could not release ${lock}; rename it by hand\n`); } };
 }
 
-export function run(train, log = (m) => process.stdout.write(`${m}\n`)) {
+export async function run(train, log = (m) => process.stdout.write(`${m}\n`)) {
   const issues = problems(train);
   if (issues.length) { log(`Train ${train} can't run:\n- ${issues.join("\n- ")}`); return 1; }
   const path = statePath(train);
   const release = takeLock(path);
-  // Ctrl-C reaches the running session too; with a listener here the runner outlives it, keeps the work in a
-  // checkpoint and releases the lock instead of dying mid-write.
-  const ignore = () => { stopRequested = true; log(`${now()} interrupt received: keeping the current work and stopping`); };
-  process.on("SIGINT", ignore); process.on("SIGTERM", ignore);
+  const signal = () => onSignal(log);
+  process.on("SIGINT", signal); process.on("SIGTERM", signal);
   const startBranch = git(["rev-parse", "--abbrev-ref", "HEAD"]).out;
   const startCommit = git(["rev-parse", "HEAD"]).out;
   let outcome = "finished";
@@ -384,7 +432,7 @@ export function run(train, log = (m) => process.stdout.write(`${m}\n`)) {
     let failedInRow = 0;
     for (let t = nextTicket(readJson(path)); t && !stopRequested; t = nextTicket(readJson(path))) {
       log(`${now()} ${t.key}: ${t.state === "in_progress" ? "resuming" : "starting"} — ${t.title}`);
-      const r = runTicket(train, t, base, rules);
+      const r = await runTicket(train, t, base, rules);
       tally[r]++;
       log(`${now()} ${t.key}: ${r === "review" ? "ready for your review" : r === "question" ? "stopped with a question for you" : `blocked — ${ticketOf(train, t.key).reason}`}`);
       if (dirtyPaths().length) throw new Stop(`the tree is not clean after ${t.key}; stopping so nothing mixes into the next ticket`);
@@ -404,16 +452,16 @@ export function run(train, log = (m) => process.stdout.write(`${m}\n`)) {
   }
   if (stopRequested) { log(`Run of ${train} stopped by you: ${outcome}. Run the same command to resume; /ticket-train-report ${train} reports what is done so far.`); return 3; }
   log(`${now()} writing the return report`);
-  const rep = runSession({ train, key: "train", phase: "report", prompt: `/ticket-train-report ${train}`, system: readFileSync(RULES_FILE, "utf8") });
+  const rep = await runSession({ train, key: "train", phase: "report", prompt: `/ticket-train-report ${train}`, system: readFileSync(RULES_FILE, "utf8") });
   log(`Run of ${train} ended: ${outcome}. Ready for review ${tally.review} · stopped with a question ${tally.question} · blocked ${tally.failed}.`);
-  log(rep.failed ? `The report session failed (${rep.message}); run /ticket-train-report ${train} when you're back.` : `Return report: .claude/state/trains/${train}-report.md`);
+  log(rep.kind !== "ok" ? `The report session failed (${rep.message}); run /ticket-train-report ${train} when you're back.` : `Return report: .claude/state/trains/${train}-report.md`);
   log(`Next: /ticket-train-review ${train}`);
   return outcome === "finished" ? 0 : 3;
 }
 
 // ---------------------------------------------------------------- CLI
 
-export function main(argv) {
+export async function main(argv) {
   const [command, train, ...rest] = argv;
   if (!["check", "run"].includes(command) || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(train ?? "") || rest.length) {
     process.stderr.write("usage: train-run.mjs check <train> | run <train>   (from the repo root)\n");
@@ -427,8 +475,8 @@ export function main(argv) {
       start: `node .claude/scripts/train-run.mjs run ${train}` })}\n`);
     return issues.length ? 1 : 0;
   }
-  return run(train);
+  return await run(train);
 }
 
 const invoked = process.argv[1] && (() => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
-if (invoked) process.exitCode = main(process.argv.slice(2));
+if (invoked) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });

@@ -41,7 +41,8 @@ Read the summary. Missing file → stop and list the trains in `.claude/state/tr
 | `pending`, no `triage`, or `triage_gaps` not empty | Full triage (Step 2) |
 | `pending`, triaged, but a commit on `origin/<MAIN_BRANCH>` newer than `triage.date` touched a file in `triage.files` (`git log --since=<date> origin/<MAIN_BRANCH> -- <files>`) | Re-validate: `/triage` Steps 2–4 only; a new comment and question only if a finding changed |
 | `awaiting_answer`, or `blocked` with a reason starting `question` | Step 3 |
-| `blocked` by the run for a reason that isn't a question (`post-op did not finish`, `not committed: …`, a branch that already exists) | Step 3, question `nc1` |
+| `blocked` by the run for a reason that isn't a question (`post-op did not finish`, `not committed: …`, `session failed in …`, a branch that exists or moved) | Step 3, question `nc1` |
+| any ticket, while the train's `halt` is set (only trains run before kit 1.14.0 set it) | Step 3, question `halt1` |
 | `review`, `done`, `needs_verify`, `blocked` with `set aside at review` or `dropped by owner` | Untouched |
 
 Print the plan (full triage / re-validate / waiting on the owner), then continue without asking. Steps 1–2 are
@@ -145,6 +146,7 @@ Questions the run raises, asked the same way:
 |---|---|---|
 | `s<n>` | the run stopped the ticket (its `stop.json`, or a post-op `escalate`). Show the question as the run wrote it, its context, and the kept checkpoint | the run's own options, each with its pro and con, and its recommendation marked as the run's. Never offer shipping a must-fix |
 | `nc1` | the run blocked the ticket for a reason that isn't a question (show the reason, `.claude/state/<ticket>/` notes and the kept branch) | **continue** on the kept work; **re-scope** the notes or contract first; **drop** (stays blocked) |
+| `halt1` | the train is halted by an older run (show `halt`). Before asking, check `<MAIN_BRANCH>` is healthy | **resume** the train / **stay halted** |
 
 ## Step 4: Record each answer as it arrives
 
@@ -160,6 +162,7 @@ Questions the run raises, asked the same way:
      checkpoint and must still fix every open finding. **drop**: stays `blocked`, reason
      `dropped by owner — <why>`.
    - A dropped ticket: `blocked`, reason `dropped by owner — <why>`.
+   - `halt1` **resume**: train update `{"halt": null}`.
 5. A candidate the owner queues: append a create-style entry at the stated position (train update with the whole
    `queue`; it must arrive `pending`), after checking no other train holds it, then give it a full Step 2 triage.
 6. For each answer that changed scope, ticket op **comment** `<ticket>`, first line

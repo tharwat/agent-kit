@@ -14,7 +14,8 @@ owner's review. The ticket-trains pack (now 2.0.0) is rebuilt around that: **cre
 - **The run is a script the owner starts in a terminal** (`node .claude/scripts/train-run.mjs run <train>`;
   `/ticket-train-run` checks the train and prints it). Each command (`/operate`, then `/post-op`) runs in its own
   fresh headless session, in Claude Code's sandbox: writes inside the repo only, network to localhost only, no MCP
-  servers, no secret files, no `/verify`, `/discharge`, push, ticket or chat writes. Ticket comments the run would
+  servers, no secret files, nothing run outside the sandbox (so no Codex: an outside review waits for the owner's
+  review, where `/peer-review` can run), no `/verify`, `/discharge`, push, ticket or chat writes. Ticket comments the run would
   have made go to `.claude/state/<ticket>/outbox.md`. Rules: `.claude/ticket-trains/run-rules.md`.
 - **Nothing merges while the owner is away.** A clean, covered post-op is committed on the ticket's own local branch
   and the ticket waits in the new `review` state. The helper refuses `in_progress → done`. G3 no longer has a train
