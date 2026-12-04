@@ -40,7 +40,13 @@ const out = (ok, text) => { console.log(JSON.stringify({ type: "system", subtype
   console.log(JSON.stringify({ type: "result", subtype: ok ? "success" : "error_during_execution", is_error: !ok, result: text,
     session_id: "sess-1", usage: { input_tokens: 10, output_tokens: 5 }, total_cost_usd: 0.01 })); };
 fs.mkdirSync(dir, { recursive: true });
-if (action === "edit") {
+let msg = "done";
+if (action === "project-clean") { msg = "POST-OP REPORT\\n[clean]:  ✅ All gates clean — READY TO SHIP."; }
+else if (action === "project-incomplete") { msg = "POST-OP REPORT\\n[issues]: ⚠️ 2 unresolved — post-op is INCOMPLETE"; }
+else if (action === "edit-new") {
+  fs.appendFileSync("app.js", "// change for " + ticket + "\\n");
+  fs.writeFileSync("brand-new.js", "// new\\n");
+} else if (action === "edit") {
   fs.appendFileSync("app.js", "// change for " + ticket + "\\n");
   fs.writeFileSync("new-" + ticket + ".test.js", "test\\n");
   cp.execFileSync("git", ["add", "-N", "new-" + ticket + ".test.js"]);
@@ -77,7 +83,7 @@ if (action === "edit") {
   // post-op ended its session with no end state
 } else if (action === "fail") { out(false, "usage limit reached"); process.exit(1); }
 else if (action === "report") { fs.mkdirSync(".claude/state/trains", { recursive: true }); fs.writeFileSync(".claude/state/trains/night-report.md", "# Return report\\n"); }
-out(true, "done");
+out(true, msg);
 `;
 
 const vector = { input: "x", expected: "y", rejects: "z", source: "codex 2026-01-01" };
@@ -90,7 +96,7 @@ const ticket = (key, extra = {}) => ({
   questions: [], decisions: [], open_findings: [], code_review: null, blocked_work: null, ...extra,
 });
 
-function repo({ tickets = [ticket("ABC-1")], plan = {} } = {}) {
+function repo({ tickets = [ticket("ABC-1")], plan = {}, workflow } = {}) {
   const root = mkdtempSync(join(tmpdir(), "train-run-"));
   const origin = join(root, "origin.git"), work = join(root, "work");
   git(root, "init", "-q", "--bare", "-b", "main", origin);
@@ -111,7 +117,7 @@ function repo({ tickets = [ticket("ABC-1")], plan = {} } = {}) {
     name: "night", revision: 0, created: "2026-01-01", procedure: ".claude/commands/ticket-train-run.md",
     triage_required: true, triaged: "2026-01-01", halt: null, planning: { started: "2026-01-01T08:00:00Z", ended: "2026-01-01T08:30:00Z" }, runs: [],
     rules: { sequential: true, base_branch: "main", branch_prefix: "feature/", test_commands: ".: npm test", adversarial: "none",
-      forbidden: ["any G1-G7 action"], pre_authorized: [] },
+      forbidden: ["any G1-G7 action"], pre_authorized: [], ...(workflow ? { workflow } : {}) },
     queue: tickets, candidates: [], unqueued_work: [], excluded: [],
   }, null, 2));
   const fake = join(root, "fake-claude.cjs");
@@ -366,4 +372,41 @@ test("SIGTERM to the runner stops the session, keeps the work and releases the l
   assert.equal(b.state, "pending", "no further ticket started");
   assert.ok(existsSync(join(r.work, ".claude/state/trains/night.json.run.lock.released")));
   assert.ok(!calls(r).some((c) => c.prompt.startsWith("/ticket-train-report")), "no report after a stop");
+});
+
+// ------------------------------------------------------------ a project's own workflow
+
+const PROJECT = { kind: "project", post_op_clean: "READY TO SHIP", post_op_incomplete: "post-op is INCOMPLETE" };
+const ownTicket = (key) => ticket(key, { contract: [], threat_model: null });
+
+test("a project's own post-op: READY TO SHIP in its report ends the ticket in review, new files included", () => {
+  const r = repo({ tickets: [ownTicket("ABC-1")], workflow: PROJECT, plan: { "/operate": "edit-new", "/post-op": "project-clean" } });
+  const out = runner(r, "run", "night");
+  assert.equal(out.status, 0, out.stdout + out.stderr);
+  const t = state(r).queue[0];
+  assert.equal(t.state, "review");
+  assert.match(git(r.work, "show", "--stat", "--format=", t.run.commit), /brand-new\.js/);
+  assert.equal(git(r.work, "status", "--porcelain"), "");
+});
+
+test("a project's own post-op: an INCOMPLETE report blocks the ticket, even if it also says READY TO SHIP elsewhere", () => {
+  const r = repo({ tickets: [ownTicket("ABC-1")], workflow: PROJECT, plan: { "/operate": "edit", "/post-op": "project-incomplete" } });
+  runner(r, "run", "night");
+  const t = state(r).queue[0];
+  assert.equal(t.state, "blocked");
+  assert.match(t.reason, /^post-op incomplete/);
+});
+
+test("a project's own post-op with no verdict is continued in the same session, then blocked", () => {
+  const r = repo({ tickets: [ownTicket("ABC-1")], workflow: PROJECT, plan: { "/operate": "edit", "/post-op": "noop", "Continue /post-op": "noop" } });
+  runner(r, "run", "night");
+  assert.match(state(r).queue[0].reason, /post-op did not finish/);
+  assert.equal(calls(r).filter((c) => c.prompt.startsWith("Continue /post-op")).length, 2);
+});
+
+test("the kit workflow still needs a full contract; a project's own workflow needs only the triage record", () => {
+  const r = repo({ tickets: [ownTicket("ABC-1")], plan: {} });
+  const c = runner(r, "check", "night");
+  assert.equal(c.status, 1);
+  assert.match(JSON.parse(c.stdout).problems.join("\n"), /no ticket is ready/);
 });

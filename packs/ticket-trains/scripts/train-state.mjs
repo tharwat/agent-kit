@@ -66,6 +66,22 @@ function checkRules(rules) {
   for (const key of ["base_branch", "test_commands", "adversarial"]) if (!text(rules[key])) refuse(`rules.${key} is missing`);
   if (!Array.isArray(rules.forbidden) || !rules.forbidden.length || !rules.forbidden.every(text)) refuse("rules.forbidden must be a non-empty list of strings, recorded verbatim");
   if (!Array.isArray(rules.pre_authorized) || !rules.pre_authorized.every(text)) refuse("rules.pre_authorized must be a list of strings, recorded verbatim (empty when the owner named none)");
+  checkWorkflow(rules.workflow);
+}
+
+// Which workflow the run drives. `kit` (the default): the kit's own /triage, /operate and /post-op, whose contract
+// lives in this file and whose post-op writes .claude/state/<ticket>/post-op.md. `project`: a project's own commands
+// of the same names; their contract lives in the project's own records, and /post-op's verdict is read from its
+// final report with the two patterns given.
+export function workflowOf(rules) { return rules?.workflow ?? { kind: "kit" }; }
+function checkWorkflow(w) {
+  if (w == null) return;
+  if (!isObject(w) || !["kit", "project"].includes(w.kind)) refuse('rules.workflow must be { "kind": "kit" } or { "kind": "project", "post_op_clean", "post_op_incomplete" }');
+  if (w.kind !== "project") return;
+  for (const key of ["post_op_clean", "post_op_incomplete"]) {
+    if (!text(w[key])) refuse(`rules.workflow.${key} is missing: the pattern that marks the project's /post-op report as ${key === "post_op_clean" ? "clean" : "not clean"}`);
+    try { new RegExp(w[key]); } catch (e) { refuse(`rules.workflow.${key} is not a valid pattern: ${e.message}`); }
+  }
 }
 
 function checkRow(ticket, row) {
@@ -208,10 +224,12 @@ function checkTicket(ticket) {
 // What makes a ticket executable-ready: a triage record and either a full contract (threat model, at least one
 // independent vector) or the explicit docs-only note. An empty contract with no note is untriaged: an audit over
 // nothing passes trivially and reports green.
-export function triageGaps(ticket) {
+export function triageGaps(ticket, rules) {
   const gaps = [];
   if (ticket.triage == null) gaps.push("no triage record");
   else if (!["DONE", "DONE_WITH_CONCERNS"].includes(ticket.triage.status)) gaps.push(`triage status ${ticket.triage.status}`);
+  // A project's own workflow keeps its contract in its own records; the train holds only the triage record.
+  if (workflowOf(rules).kind === "project") return gaps;
   if (ticket.contract_note === "no executable behavior") return gaps;
   if (!ticket.contract.length) gaps.push("empty contract with no contract_note");
   else {
@@ -273,7 +291,7 @@ function keepContract(k, before, after) {
   if (text(before.threat_model) && after.threat_model !== before.threat_model) refuse(`ticket ${k}: threat_model is immutable once recorded`);
 }
 
-function keepTicket(before, after) {
+function keepTicket(before, after, rules) {
   const k = after.key;
   if (before === NEW_ENTRY && after.state !== "pending") refuse(`ticket ${k} is being added to the queue and must arrive as pending`);
   if (before.state !== after.state && !TRANSITIONS[before.state]?.includes(after.state)) refuse(`ticket ${k}: invalid transition ${before.state} -> ${after.state}`);
@@ -310,14 +328,14 @@ function keepTicket(before, after) {
     if (open.length) refuse(`ticket ${k} returns to pending only once its blocking questions are answered: ${open.map((q) => q.id).join(", ")}`);
   }
   if (after.state === "in_progress" && before.state !== "in_progress") {
-    const gaps = triageGaps(after);
+    const gaps = triageGaps(after, rules);
     if (gaps.length) refuse(`ticket ${k} is untriaged (${gaps.join("; ")}); block it back to /ticket-train-triage`);
     const open = unansweredBlocking(after);
     if (open.length) refuse(`ticket ${k} has unanswered blocking questions: ${open.map((q) => q.id).join(", ")}`);
   }
   if (["done", "needs_verify"].includes(after.state) && after.state !== before.state) {
     if (after.pr == null) refuse(`ticket ${k} cannot be ${after.state} without a recorded PR`);
-    const rows = unproved(after);
+    const rows = workflowOf(rules).kind === "project" ? [] : unproved(after);
     if (rows.length) refuse(`ticket ${k} cannot be ${after.state}: contract rows not proved: ${rows.map((r) => r.id).join(", ")}`);
     const open = unresolved(after);
     if (open.length) refuse(`ticket ${k} cannot be ${after.state} with unresolved findings: ${open.map((f) => f.id).join(", ")}`);
@@ -334,7 +352,7 @@ function keepTrain(before, after) {
   appendOnly("runs", before.runs, after.runs, (a, b) => a.started === b?.started && a.ended == null);
   if (before.planning?.started != null && after.planning?.started !== before.planning.started) refuse("planning.started is recorded once");
   const old = new Map(before.queue.map((t) => [t.key, t]));
-  for (const ticket of after.queue) keepTicket(old.get(ticket.key) ?? NEW_ENTRY, ticket);
+  for (const ticket of after.queue) keepTicket(old.get(ticket.key) ?? NEW_ENTRY, ticket, after.rules);
   const now = new Set(after.queue.map((t) => t.key));
   for (const key of old.keys()) if (!now.has(key)) refuse(`update would remove queued ticket ${key}`);
 }
@@ -386,7 +404,7 @@ export function summarize(state, key) {
     safety: t.safety ?? "not recorded", branch: t.branch ?? null,
     run: t.run ? { phase: t.run.phase, commit: t.run.commit ?? null, sessions: t.run.sessions.length } : null,
     review_minutes: minutes(t.review?.started, t.review?.ended),
-    triaged: t.triage != null, triage_gaps: triageGaps(t),
+    triaged: t.triage != null, triage_gaps: triageGaps(t, state.rules),
     decisions: t.decisions.length, defaults: t.decisions.filter((d) => d.by === "default").length,
     code_review: t.code_review ? { rounds: t.code_review.rounds, end_state: t.code_review.end_state ?? null, extra_round: t.code_review.extra_round, redesign: t.code_review.redesign ?? null } : null,
     open_questions: t.questions.filter((q) => q.answer == null).map((q) => ({ id: q.id, blocking: q.blocking, default: q.default ?? null, question: q.question })),
@@ -403,7 +421,7 @@ export function summarize(state, key) {
   const notReady = [];
   if (state.triage_required && state.triaged == null) notReady.push("train not triaged");
   for (const t of pending) {
-    const gaps = triageGaps(t);
+    const gaps = triageGaps(t, state.rules);
     if (gaps.length) notReady.push(`${t.key}: ${gaps.join("; ")}`);
     const qs = unansweredBlocking(t);
     if (qs.length) notReady.push(`${t.key}: unanswered blocking ${qs.map((q) => q.id).join(", ")}`);

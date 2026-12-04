@@ -20,7 +20,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CHECKPOINT_KIND, readJson, summarize, triageGaps, updateFile } from "./train-state.mjs";
+import { CHECKPOINT_KIND, readJson, summarize, triageGaps, updateFile, workflowOf } from "./train-state.mjs";
 
 export const PHASES = Object.freeze(["operate", "post-op"]);
 export const RULES_FILE = ".claude/ticket-trains/run-rules.md";
@@ -87,7 +87,7 @@ const ticketOf = (train, key) => readJson(statePath(train)).queue.find((t) => t.
 export function nextTicket(state) {
   const interrupted = state.queue.find((t) => t.state === "in_progress");
   if (interrupted) return interrupted;
-  return state.queue.find((t) => t.state === "pending" && !triageGaps(t).length
+  return state.queue.find((t) => t.state === "pending" && !triageGaps(t, state.rules).length
     && !t.questions.some((q) => q.blocking && q.answer == null)) ?? null;
 }
 
@@ -334,26 +334,54 @@ function commitTicket(train, t, base, fingerprint) {
     if (cov.status !== 0) return { error: `the tree is not the one post-op reviewed (${last(cov)})` };
     git(["add", "-u"]);
   }
+  return finishCommit(train, t);
+}
+
+function finishCommit(train, t) {
   const msg = `${t.key}: ${t.title}\n\nUnattended run of train ${train}. /post-op ended clean on this tree.\nNot yet reviewed by the owner: /ticket-train-review ${train} ${t.key}`;
   const c = git(["commit", "-q", "-m", msg], { allowFail: true });
   if (!c.ok) throw new Stop(`${t.key}: the commit failed (${c.err.split("\n").pop()}); the work is uncommitted on ${t.branch}`);
   return { commit: git(["rev-parse", "HEAD"]).out };
 }
 
+// A project's own post-op checks its own coverage before it reports clean, and nothing runs between its session and
+// this commit. Every change goes in, new files included.
+function commitProject(train, t) {
+  const changed = dirtyPaths();
+  if (!changed.length) return { error: "post-op reported clean but the ticket changed nothing" };
+  git(["add", "--", ...changed]);
+  return finishCommit(train, t);
+}
+
 // Returns "review", "question" or "failed" (a block that isn't a question). Throws Stop to end the whole run.
-async function runTicket(train, start, base, rules) {
+// /post-op's verdict: `clean`, `escalate` (kit), `incomplete` (a project's own post-op said so), or null (no verdict).
+// The kit's post-op writes .claude/state/<ticket>/post-op.md; a project's own post-op is read from its final report.
+export function postOpVerdict(workflow, key, { before, report }) {
+  if (workflow.kind === "project") {
+    const text = String(report ?? "");
+    if (new RegExp(workflow.post_op_incomplete).test(text)) return { state: "incomplete" };
+    if (new RegExp(workflow.post_op_clean).test(text)) return { state: "clean" };
+    return { state: null };
+  }
+  const rec = postOpRecord(key);
+  if (!(rec.mtime > before) || !rec.result) return { state: null };
+  return { state: /^escalate/.test(rec.result) ? "escalate" : /^clean/.test(rec.result) ? "clean" : null, fingerprint: rec.fingerprint };
+}
+
+async function runTicket(train, start, base, rulesText) {
   if (prepareBranch(train, start, base) === "skipped") return "failed";
+  const workflow = workflowOf(readJson(statePath(train)).rules);
   let t = ticketOf(train, start.key);
   let phase = t.run.phase;
   while (phase !== "finished") {
-    const system = `${rules}\n\n${ticketContext(train, t)}`;
+    const system = `${rulesText}\n\n${ticketContext(train, t)}`;
     const before = phase === "post-op" ? postOpRecord(t.key).mtime : 0;
     let s = await runSession({ train, key: t.key, phase, prompt: `/${phase} ${t.key}`, system });
     let sessions = [...t.run.sessions, s.record];
     update(train, t.key, { run: { ...t.run, sessions } });
     // post-op may end its session before an end state; the same session continues, at most twice.
     for (let i = 0; phase === "post-op" && s.kind === "ok" && !existsSync(join(ticketDir(t.key), "stop.json"))
-      && !(postOpRecord(t.key).mtime > before && postOpRecord(t.key).result) && i < POST_OP_CONTINUES; i++) {
+      && !postOpVerdict(workflow, t.key, { before, report: s.message }).state && i < POST_OP_CONTINUES; i++) {
       s = await runSession({ train, key: t.key, phase, prompt: `Continue /post-op ${t.key} to its end state (clean or escalate), under the same rules.`, system, resume: s.sessionId });
       sessions = [...sessions, s.record];
       update(train, t.key, { run: { ...ticketOf(train, t.key).run, sessions } });
@@ -379,19 +407,23 @@ async function runTicket(train, start, base, rules) {
       update(train, t.key, { run: { ...t.run, phase: "post-op" } });
       t = ticketOf(train, t.key); phase = "post-op"; continue;
     }
-    const rec = postOpRecord(t.key);
-    if (!(rec.mtime > before) || !rec.result) {
+    const verdict = postOpVerdict(workflow, t.key, { before, report: s.message });
+    if (!verdict.state) {
       block(train, t, { reason: "post-op did not finish: no end state after its sessions" });
       return "failed";
     }
-    if (/^escalate/.test(rec.result)) {
+    if (verdict.state === "incomplete") {
+      block(train, t, { reason: "post-op incomplete: its report lists unresolved items (see the post-op session log)" });
+      return "failed";
+    }
+    if (verdict.state === "escalate") {
       const q = stopQuestion(t, { question: `/post-op ended escalate on ${t.key} without a stop file. Its escalation is in .claude/state/${t.key}/review-rounds.md. How should it continue?`,
         context: `.claude/state/${t.key}/review-rounds.md`, options: ["apply the escalation's recommendation as written (+ keeps the work moving; − read it first)", "drop the ticket (+ no more spend; − the work waits on its branch)"],
         recommendation: "read the escalation, then answer it in your own words" });
       block(train, t, { reason: `question ${q.id}: post-op escalated`, question: q });
       return "question";
     }
-    const done = commitTicket(train, t, base, rec.fingerprint);
+    const done = workflow.kind === "project" ? commitProject(train, t) : commitTicket(train, t, base, verdict.fingerprint);
     if (done.error) { block(train, t, { reason: `not committed: ${done.error}` }); return "failed"; }
     update(train, t.key, { state: "review", result: `ready for review on ${t.branch}`, run: { ...t.run, phase: "finished", commit: done.commit } });
     phase = "finished";

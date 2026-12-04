@@ -4,6 +4,18 @@
 Each entry says what changed and what an upgrade will touch. The installer prints the entries newer than a project's
 installed version before an upgrade.
 
+## 1.14.1 — 2026-12-04
+
+**Unattended runs on a project's own workflow.** The runner can drive a project's own `/triage`, `/operate` and
+`/post-op` (not only the kit's): `rules.workflow` `{ "kind": "project", "post_op_clean", "post_op_incomplete" }`
+names the two patterns that mark that project's post-op report clean or not. Such a train keeps its contract in the
+project's own records. The run rules add: a test baseline before the first change (the gate is no new failures), no
+fetch inside a session, lessons to the ticket's state folder instead of memory, and a contract posted to the outbox
+counts as the ticket's.
+
+**Upgrade touches:** with the ticket-trains pack (2.1.0), `.claude/scripts/train-state.mjs`,
+`.claude/scripts/train-run.mjs`, `.claude/ticket-trains/run-rules.md` and `/ticket-train-create`.
+
 ## 1.14.0 — 2026-12-04
 
 **Unattended runs: plan, walk away, review on return.** Replays of real tickets showed that code written with nobody

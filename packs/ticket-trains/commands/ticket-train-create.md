@@ -105,7 +105,8 @@ node .claude/scripts/train-state.mjs create .claude/state/trains/<train>.json @<
     "test_commands": "<TEST_COMMANDS, verbatim>",
     "verified_defects": "every verified S1-S4 defect on a ticket's path is fixed on that ticket; nothing is deferred",
     "peer_review": "per ticket: the entry's peer_review, set by /ticket-train-triage; default skip",
-    "adversarial": "<recorded mode>", "forbidden": ["<verbatim>"], "pre_authorized": []
+    "adversarial": "<recorded mode>", "forbidden": ["<verbatim>"], "pre_authorized": [],
+    "workflow": { "kind": "kit" }
   },
   "queue": [
     {
@@ -121,6 +122,10 @@ node .claude/scripts/train-state.mjs create .claude/state/trains/<train>.json @<
 }
 ```
 
+- `rules.workflow` is `{ "kind": "kit" }` when the kit's own `/triage`, `/operate` and `/post-op` do the work. A
+  project that runs its own commands of those names records `{ "kind": "project", "post_op_clean": "<pattern>",
+  "post_op_incomplete": "<pattern>" }`: the two patterns that mark its `/post-op` final report clean or not clean
+  (read them from its command file). Its contract stays in its own records, so the train needs only `triage`.
 - `/ticket-train-triage` writes `triage`, `contract`, `contract_note`, `threat_model`, `questions`, `decisions`,
   `peer_review` and `candidates`. Leave them empty here.
 - `contract` holds the acceptance-and-proof rows, one object each: `id` (`C<digits>`), `class` (S1–S4),

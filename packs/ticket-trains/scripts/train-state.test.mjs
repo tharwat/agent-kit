@@ -342,3 +342,15 @@ test("a train or patch saved before 1.13.1 reads its discharge as proved_by", ()
   const p = renameOldKeys({ contract: [old(row("C1", { proved_by }))] });
   assert.deepEqual(p.contract[0].proved_by, proved_by);
 });
+
+test("rules.workflow: a project's own workflow needs its two report patterns; its tickets need only a triage record", () => {
+  const own = { kind: "project", post_op_clean: "READY TO SHIP", post_op_incomplete: "INCOMPLETE" };
+  assert.throws(() => summarize({ ...train(), rules: { ...train().rules, workflow: { kind: "other" } } }), /rules.workflow must be/);
+  assert.throws(() => summarize({ ...train(), rules: { ...train().rules, workflow: { kind: "project", post_op_clean: "x" } } }), /post_op_incomplete is missing/);
+  assert.throws(() => summarize({ ...train(), rules: { ...train().rules, workflow: { ...own, post_op_clean: "(" } } }), /not a valid pattern/);
+  const bare = ticket("ABC-1", { triage: { date: "2026-01-02", status: "DONE", premise: "Reproduces", files: ["a.js"], summary: "fix x" } });
+  assert.deepEqual(triageGaps(bare, { workflow: own }), []);
+  assert.ok(triageGaps(bare, {}).length > 0, "the kit workflow still needs a contract");
+  const s = { ...train([{ ...bare, state: "review", branch: "b", pr: 4, run: { phase: "finished", commit: "0123abc", checkpoint: null, sessions: [] } }]), rules: { ...train().rules, workflow: own } };
+  assert.equal(patch(s, "ABC-1", { state: "done" }).queue[0].state, "done", "its proofs live in the project's own records");
+});
