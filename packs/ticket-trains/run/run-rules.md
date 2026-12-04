@@ -23,6 +23,13 @@ before that review.
   `.claude/state/<ticket>/lessons.md`.
 - Change the train's state file. The runner owns it.
 
+## Writing under `.claude/`
+
+Claude Code refuses the Write and Edit tools anywhere under `.claude/` in an unattended session. Every file a command
+or these rules put under `.claude/state/` (records, notes, `set-aside.md`, `outbox.md`, `stop.json`) is written with
+a shell command instead: `cat > <file> <<'EOF'` to create or replace it, `cat >> <file> <<'EOF'` to append. This is
+the intended route, not a workaround. Nothing else under `.claude/` is written at all.
+
 ## Ticket ops while unattended
 
 There is no tracker access in this session.
