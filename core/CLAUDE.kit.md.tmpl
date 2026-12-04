@@ -21,7 +21,7 @@ Agents decide everything else. These need the owner's explicit yes at the time: 
 
 - **G1** Production builds and releases <!-- codex-restate -->
 - **G2** Writes to production data, except rows the agent created with `<SYNTHETIC_MARKER>` <!-- codex-restate -->
-- **G3** Merging to `<MAIN_BRANCH>`. With the ticket-trains pack installed, invoking `/ticket-train-run` approves that train's queue only <!-- codex-restate -->
+- **G3** Merging to `<MAIN_BRANCH>`. An unattended run never merges; its tickets wait for the owner's review <!-- codex-restate -->
 - **G4** Admin-override merges, or bypassing branch protection <!-- codex-restate -->
 - **G5** Destructive schema steps: DROP, final column removal, data deletion <!-- codex-restate -->
 - **G6** Making data readable by clients: policies, grants, public buckets <!-- codex-restate -->

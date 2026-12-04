@@ -1,5 +1,5 @@
 ---
-description: Build a named ticket train's state file (queue order, boundaries, verify plans) for an unattended run later. Ships nothing.
+description: The planning session. Build a named ticket train's state file (independent tickets, boundaries, safety marks, verify plans) for an unattended run later. Ships nothing.
 argument-hint: "<train> <ticket> [<ticket> ...]"
 ---
 <!-- Copyright 2026 Tharwat Abdul-Malik. Part of agent-kit (MIT License). -->
@@ -10,12 +10,16 @@ Values written `<LIKE_THIS>` come from the Project facts block in `CLAUDE.md`.
 
 Invoked as `/ticket-train-create <train> <ticket> [<ticket> ...]`.
 
-The runbook is **create → triage → run**. This step orders the queue and records its boundaries while this session
-still has context. `/ticket-train-triage <train>` then runs the full `/triage` on each ticket and asks the owner its
-questions. `/ticket-train-run <train>` acts on the recorded answers in a fresh session that knows only the state file.
+The runbook is **create → triage → run → review**. Create and triage are the owner's planning session: this step
+orders the queue and records its boundaries while this session still has context, and `/ticket-train-triage <train>`
+runs the full `/triage` on each ticket and asks the owner every question. The unattended run then acts on the recorded
+answers in fresh sessions that know only the state file, and nothing merges until the owner's review
+(`/ticket-train-review`).
 
-**Creating a train ships nothing.** No code, no branches, no ticket transitions. Invoking `/ticket-train-run <train>`
-is the owner's G3 approval for exactly the tickets in that queue, and for nothing else.
+**Creating a train ships nothing.** No code, no branches, no ticket transitions.
+
+**Start the planning clock** before Step 1: note the time (`date -u +%FT%TZ`); it goes in `planning.started`
+(Step 5). It measures the owner's minutes per merged ticket.
 
 All state goes through the helper, never an inline edit: `.claude/state/trains/<train>.json` (gitignored), written
 with `node .claude/scripts/train-state.mjs`. If Node is unavailable, say so and stop.
@@ -47,8 +51,14 @@ out of the queue. For each ticket, in the order given:
      Seed through the seed commands in `verify-map.md`, never a protected public endpoint. If measurement must come
      before design, say so.
    - `regression_test`: for a bug, where the guarding test belongs and the invariant it asserts; else `none`.
-   - `notes`: scope boundaries, overlaps with sibling tickets in this train ("run after X; reconcile the shared
-     constant once"), known couplings.
+   - `notes`: scope boundaries, overlaps with sibling tickets in this train, known couplings.
+   - **Independent tickets only.** The run never merges, so a ticket that needs another queued ticket's code (it
+     builds on it, edits the same function, reads its migration) can't follow it in the same run. Move it to
+     `excluded` with `unblock_by: "next run, after <ticket> merges"`. Two tickets that only touch neighbouring code
+     may both stay; say so in `notes`.
+   - `safety`: `"none"`, or why its review on return must be a full one: it touches `<CRITICAL_DOMAIN>`, PII
+     (`docs/agent/pii.md`), money, consent or opt-out, who gets contacted, age or vulnerable users, auth or access
+     control. One line naming which.
    - `constraints`: the boundary the run must respect, or `none`. Always record: a schema change (migration
      before the code that needs it; `/guard` first); a change to one of `<CRITICAL_SYSTEMS>` (which Critical
      Systems checks from `CLAUDE.kit.md` apply); a live customer-facing surface; a production env var (the run
@@ -57,8 +67,8 @@ out of the queue. For each ticket, in the order given:
 
 ## Step 3: Order the queue
 
-Order by: (a) dependency and overlap chains; (b) migration before the code that depends on it; (c) highest value
-first among independent tickets. Put a one-line `why_first` on the lead ticket if the order isn't obvious.
+Every queued ticket is independent (Step 2), so order by value: highest first, and a ticket with a migration before
+one that only touches code near it. Put a one-line `why_first` on the lead ticket if the order isn't obvious.
 
 ## Step 4: Run conditions
 
@@ -89,8 +99,10 @@ node .claude/scripts/train-state.mjs create .claude/state/trains/<train>.json @<
   "name": "<train>", "revision": 0, "created": "<YYYY-MM-DD>",
   "procedure": ".claude/commands/ticket-train-run.md",
   "triage_required": true, "triaged": null, "halt": null,
+  "planning": { "started": "<the time noted before Step 1>", "ended": null }, "runs": [],
   "rules": {
-    "sequential": true, "base_branch": "<MAIN_BRANCH>", "test_commands": "<TEST_COMMANDS, verbatim>",
+    "sequential": true, "base_branch": "<MAIN_BRANCH>", "branch_prefix": "<BRANCH_PREFIX>",
+    "test_commands": "<TEST_COMMANDS, verbatim>",
     "verified_defects": "every verified S1-S4 defect on a ticket's path is fixed on that ticket; nothing is deferred",
     "peer_review": "per ticket: the entry's peer_review, set by /ticket-train-triage; default skip",
     "adversarial": "<recorded mode>", "forbidden": ["<verbatim>"], "pre_authorized": []
@@ -99,7 +111,7 @@ node .claude/scripts/train-state.mjs create .claude/state/trains/<train>.json @<
     {
       "key": "<ticket>", "state": "pending", "title": "<summary>", "why_first": "<lead ticket only>",
       "runtime_verifiable": true, "verify_how": "<plan>", "regression_test": "<test + invariant | none>",
-      "notes": "<…>", "constraints": "<… | none>",
+      "notes": "<…>", "constraints": "<… | none>", "safety": "<none | why the review must be full>",
       "pr": null, "branch": null, "reason": null, "result": null, "peer_review": null,
       "triage": null, "contract": [], "contract_note": null, "threat_model": null,
       "questions": [], "decisions": [], "open_findings": [], "code_review": null, "blocked_work": null
@@ -120,11 +132,12 @@ node .claude/scripts/train-state.mjs create .claude/state/trains/<train>.json @<
 - `code_review` (written by the run) is `{ rounds, redesign, end_state, self_review, dispositions[] }`.
   Each disposition is `{ round, finding, class, disposition }`, using post-op Step 1.5's disposition words.
 - `open_findings` entries are `{ id, source, finding, class, resolved }`. `blocked_work` is the local-only checkpoint
-  record (`/ticket-train-run`, "Preserve blocked work"). `unqueued_work` lists merge-blocker fixes the run made
-  outside the queue.
-- The helper enforces the rest: states `pending → awaiting_answer ⇄ pending → in_progress → done | needs_verify |
-  blocked`, `blocked → pending` only through triage; contract rows, vectors, proofs, questions, decisions and
-  findings are append-only; recorded `forbidden`, `pre_authorized` and `base_branch` never change.
+  record the runner writes when a ticket stops. `run` is the runner's own record (phase, branch commit, sessions with
+  their token use), and `review` the owner's review times. `unqueued_work` lists fixes made outside the queue.
+- The helper enforces the rest: states `pending → awaiting_answer ⇄ pending → in_progress → review | blocked`, then
+  `review → done | needs_verify | blocked` only in the owner's review; `blocked → pending` only through triage;
+  contract rows, vectors, proofs, questions, decisions, findings and run sessions are append-only; recorded
+  `forbidden`, `pre_authorized` and `base_branch` never change.
 
 ## Step 6: Report
 
@@ -132,9 +145,10 @@ node .claude/scripts/train-state.mjs create .claude/state/trains/<train>.json @<
 Train "<train>" created: N tickets queued, not yet triaged. Nothing shipped.
   1. <ticket> — <title> — <why here>
 Excluded: <key — reason — unblock_by> | none
+Safety reviews: <ticket — why> | none
 Peer review engines: <rules.adversarial>
 Next: /clear, then /ticket-train-triage <train>   (full triage per ticket; then its questions, one at a time)
-Then: /clear, then /ticket-train-run <train>      (refuses to start until triage is recorded)
+Then: /ticket-train-run <train>                   (checks the train and prints the terminal command that starts it)
 Progress at any time: /ticket-train-status <train>
 Owner action: none
 ```

@@ -100,7 +100,7 @@ Defined once in `CLAUDE.kit.md`. Elsewhere, cite them by label only.
 |---|---|
 | G1 | Production builds and releases |
 | G2 | Writes to production data, except rows the agent created with `<SYNTHETIC_MARKER>` |
-| G3 | Merging to `<MAIN_BRANCH>`. With the ticket-trains pack installed, invoking `/ticket-train-run` approves that train's queue only |
+| G3 | Merging to `<MAIN_BRANCH>`. An unattended run never merges; its tickets wait for the owner's review |
 | G4 | Admin-override merges, or bypassing branch protection |
 | G5 | Destructive schema steps: DROP, final column removal, data deletion |
 | G6 | Making data readable by clients: policies, grants, public buckets |

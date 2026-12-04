@@ -263,7 +263,7 @@ rules, commands, hooks and Project facts, and extend core commands through `.cla
 | `node-esm` | ESM and Node rules for code with no compiler; a dependency vulnerability audit in `/security` and `/release` | |
 | `notify-telegram` | Outcome notifications to one Telegram chat per project, plus a ping when a run waits on you (a permission prompt or idle). A failed send never fails a command | |
 | `worktrees` | Parallel sessions in git worktrees: safe sync to `main`, env-file links, a guard against writing to the main checkout | `/worktree` |
-| `ticket-trains` | Queue triaged tickets and run them unattended, with a circuit breaker and locked state. Running a train approves merging that queue only | `/ticket-train-create`, `/ticket-train-triage`, `/ticket-train-run`, `/ticket-train-status` |
+| `ticket-trains` | Plan a batch of independent tickets in one sitting, run them unattended (fresh sandboxed session per command, nothing live, nothing merged), and review each on return, starting with what the run set aside | `/ticket-train-create`, `/ticket-train-triage`, `/ticket-train-run`, `/ticket-train-report`, `/ticket-train-review`, `/ticket-train-status` |
 | `hardening` | Deep-security mode: required peer review per ticket and a release-wide edge-case analysis | `/hardening`, `/hardening-analysis` |
 | `turnstile` | Cloudflare Turnstile bot protection for sign-up, login, OTP and other public forms: Cloudflare's setup skill, plus server-side token checks in `/triage`, `/security` and `/verify`. Works on any host | |
 

@@ -4,6 +4,40 @@
 Each entry says what changed and what an upgrade will touch. The installer prints the entries newer than a project's
 installed version before an upgrade.
 
+## 1.14.0 — 2026-12-04
+
+**Unattended runs: plan, walk away, review on return.** Replays of real tickets showed that code written with nobody
+watching had more real defects than the code the owner shaped, and that the runs had usually seen those defects and
+set them aside. So a run never merges: it does the work, writes down everything it didn't fix, and waits for the
+owner's review. The ticket-trains pack (now 2.0.0) is rebuilt around that: **create → triage → run → review**.
+
+- **The run is a script the owner starts in a terminal** (`node .claude/scripts/train-run.mjs run <train>`;
+  `/ticket-train-run` checks the train and prints it). Each command (`/operate`, then `/post-op`) runs in its own
+  fresh headless session, in Claude Code's sandbox: writes inside the repo only, network to localhost only, no MCP
+  servers, no secret files, no `/verify`, `/discharge`, push, ticket or chat writes. Ticket comments the run would
+  have made go to `.claude/state/<ticket>/outbox.md`. Rules: `.claude/ticket-trains/run-rules.md`.
+- **Nothing merges while the owner is away.** A clean, covered post-op is committed on the ticket's own local branch
+  and the ticket waits in the new `review` state. The helper refuses `in_progress → done`. G3 no longer has a train
+  exception.
+- **A stop is a stop.** A session that needs the owner writes its question and ends; the runner keeps the work in a
+  local checkpoint commit, blocks the ticket on that question, and moves on. The next run resumes it on its checkpoint
+  with the answer.
+- **The return report leads with what was set aside** (`/ticket-train-report`): every finding the run rejected,
+  noted, parked, sent to a follow-up, or called by design, pre-existing or out of scope, with its reason and
+  file:line, checked against the review records. Safety tickets are marked for a full review.
+- **`/ticket-train-review`** is where a ticket merges: set-aside items first, fixes if asked, optional
+  `/peer-review`, then `/discharge` with the owner's yes. It records the owner's minutes per merged ticket (planning
+  share plus review), shown by `/ticket-train-status`.
+- **Planning queues independent tickets only.** A ticket that needs another queued ticket's merge waits for the next
+  run. Each ticket gets a `safety` mark, and triage saves the ticket text for the run (`.claude/state/<ticket>/ticket.md`).
+
+**Upgrade touches:** `CLAUDE.md`'s kit block and `AGENTS.md` (the G3 line), `.claude/commands/discharge.md`, and, with
+the ticket-trains pack, its commands (two new: `/ticket-train-report`, `/ticket-train-review`),
+`.claude/packs/ticket-trains.md`, `.claude/scripts/train-state.mjs`, the new `.claude/scripts/train-run.mjs` and
+`.claude/ticket-trains/run-rules.md`. Finish or set aside any train that is mid-run before upgrading: a ticket that is
+`in_progress` under the old run can no longer go straight to `done`. A train made before 1.14.0 needs
+`rules.branch_prefix` (the run's check prints the command).
+
 ## 1.13.1 — 2026-11-23
 
 **`/ship` is now `/discharge`.** Claude Code added a built-in `/ship`, and it stops a project's own `/ship` from

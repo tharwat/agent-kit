@@ -1,0 +1,434 @@
+#!/usr/bin/env node
+// Copyright 2026 Tharwat Abdul-Malik. Part of agent-kit (MIT License).
+// train-run: the unattended run of a triaged ticket train. Node >= 18, no dependencies.
+// Installed at .claude/scripts/train-run.mjs by the ticket-trains pack. The owner starts it in a terminal, from the repo
+// root, and walks away; nothing merges, pushes or reaches a live service until the owner reviews (/ticket-train-review).
+//
+//   check <train>   print whether the train can run now, and why not; changes nothing
+//   run   <train>   run every ready ticket, one at a time, then write the return report
+//
+// Per ticket: a branch from origin/<base>, then one fresh headless session per command (/operate, then /post-op),
+// each in Claude Code's sandbox (writes only inside the repo, network only to localhost, no MCP servers, no secret
+// files). A clean, covered post-op ends the ticket in `review`, committed on its branch (local only). A session that
+// writes .claude/state/<ticket>/stop.json stops the ticket: its work is kept in a local checkpoint commit, its
+// question goes to the owner, and the run moves on. At the end one more fresh session writes the return report.
+//
+// State goes through train-state.mjs (locked, validated). A run holds <state>.run.lock while it runs; it is released by
+// rename. Nothing here deletes a file, discards a change or rewrites history beyond its own local checkpoint commits.
+
+import { spawnSync } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { readJson, summarize, triageGaps, updateFile } from "./train-state.mjs";
+
+export const PHASES = Object.freeze(["operate", "post-op"]);
+export const RULES_FILE = ".claude/ticket-trains/run-rules.md";
+export const KIT_TOOLS = ".claude/scripts/kit-tools.mjs";
+const SESSION_TIMEOUT_MS = Number(process.env.TRAIN_RUN_SESSION_TIMEOUT_MS) || 4 * 60 * 60_000;
+const POST_OP_CONTINUES = 2;
+const CHECKPOINT_KIND = "WIP checkpoint — blocked";
+
+class Stop extends Error {}
+let stopRequested = false;
+
+// ---------------------------------------------------------------- small helpers
+
+const now = () => new Date().toISOString();
+const today = () => now().slice(0, 10);
+const statePath = (train) => `.claude/state/trains/${train}.json`;
+const logDir = (train) => `.claude/state/trains/${train}-run`;
+const ticketDir = (key) => `.claude/state/${key}`;
+
+export function git(args, { allowFail = false } = {}) {
+  const p = spawnSync("git", args, { encoding: "utf8" });
+  if (p.status !== 0 && !allowFail) throw new Stop(`git ${args.join(" ")} failed: ${(p.stderr || p.stdout).trim().split("\n").pop()}`);
+  return { ok: p.status === 0, out: (p.stdout ?? "").trim(), err: (p.stderr ?? "").trim() };
+}
+
+export function slug(title) {
+  return String(title).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "work";
+}
+
+export function branchName(prefix, key, title) {
+  return `${prefix}${key.toLowerCase().replace(/^#/, "")}-${slug(title)}`;
+}
+
+function dirtyPaths() {
+  // -z keeps unusual file names intact; a rename lists two paths, both of which are staged.
+  const raw = spawnSync("git", ["status", "--porcelain", "-z", "--untracked-files=all"], { encoding: "utf8" }).stdout ?? "";
+  const paths = [];
+  const parts = raw.split("\0").filter(Boolean);
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i];
+    paths.push(entry.slice(3));
+    if (entry[0] === "R" || entry[0] === "C") paths.push(parts[++i]);
+  }
+  return paths;
+}
+
+function update(train, target, patch) {
+  const path = statePath(train);
+  const { revision } = readJson(path);
+  return updateFile(path, { target, expectedRevision: revision, patch });
+}
+
+const ticketOf = (train, key) => readJson(statePath(train)).queue.find((t) => t.key === key);
+
+// The next ticket the run takes: an interrupted one first, then the first ready `pending` one in queue order.
+export function nextTicket(state) {
+  const interrupted = state.queue.find((t) => t.state === "in_progress");
+  if (interrupted) return interrupted;
+  return state.queue.find((t) => t.state === "pending" && !triageGaps(t).length
+    && !t.questions.some((q) => q.blocking && q.answer == null)) ?? null;
+}
+
+// ---------------------------------------------------------------- readiness (check and run share it)
+
+export function problems(train, { claude = process.env.TRAIN_RUN_CLAUDE || "claude" } = {}) {
+  const out = [];
+  const top = git(["rev-parse", "--show-toplevel"], { allowFail: true });
+  if (!top.ok) return ["not inside a git repository"];
+  if (realpathSync(top.out) !== realpathSync(process.cwd())) out.push(`run from the repo root (${top.out}), not a subfolder`);
+  const path = statePath(train);
+  if (!existsSync(path)) return [...out, `no train file ${path}`];
+  let state;
+  try { state = readJson(path); summarize(state); } catch (e) { return [...out, `the train file is invalid: ${e.message}`]; }
+  if (state.triage_required && state.triaged == null) out.push(`train ${train} isn't triaged: run /ticket-train-triage ${train} first`);
+  if (state.halt != null) out.push(`train ${train} is halted: ${state.halt}`);
+  if (!text(state.rules.branch_prefix)) out.push(`rules.branch_prefix is missing (a train made before kit 1.14.0): add it with node .claude/scripts/train-state.mjs update ${path} train <revision> '{"rules": {...the current rules, "branch_prefix": "<BRANCH_PREFIX>"}}'`);
+  if (!nextTicket(state)) out.push("no ticket is ready to run (none pending without gaps or open blocking questions)");
+  if (git(["check-ignore", "-q", path], { allowFail: true }).ok === false) out.push(".claude/state/ is not gitignored: the run's own records would dirty the tree");
+  const dirty = dirtyPaths();
+  if (dirty.length) out.push(`the working tree is not clean (commit or stash first): ${dirty.slice(0, 5).join(", ")}${dirty.length > 5 ? ", …" : ""}`);
+  if (!existsSync(RULES_FILE)) out.push(`${RULES_FILE} is missing: reinstall the ticket-trains pack`);
+  if (!existsSync(KIT_TOOLS)) out.push(`${KIT_TOOLS} is missing: reinstall the kit core`);
+  if (existsSync(`${path}.run.lock`)) out.push(`another run holds ${path}.run.lock (if none is running, rename the lock to ${path}.run.lock.stale-<date>)`);
+  const v = spawnSync(claude, ["--version"], { encoding: "utf8" });
+  if (v.status !== 0) out.push(`the claude CLI did not answer (${claude} --version)`);
+  return out;
+}
+
+function text(v) { return typeof v === "string" && v.trim().length > 0; }
+
+// ---------------------------------------------------------------- one headless session
+
+// Sandbox and permissions for every session. Writes stay inside the repo, the network is closed except localhost,
+// secret files can't be read, and git history moves only through this runner. Codex, when the project's review uses
+// it, runs outside the sandbox in its own read-only mode.
+export function sessionSettings() {
+  return {
+    sandbox: {
+      enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, excludedCommands: ["codex"],
+      network: { allowedDomains: ["localhost", "127.0.0.1"], allowLocalBinding: true },
+    },
+    permissions: {
+      allow: ["Read", "Edit", "Write", "Glob", "Grep", "Agent", "Task", "TodoWrite", "Skill", "Workflow", "Bash(codex exec *)"],
+      deny: ["WebFetch", "WebSearch", "Read(**/.env)", "Read(**/.env.*)", "Read(**/*.pem)", "Read(**/*.key)",
+        "Bash(git push *)", "Bash(git commit *)", "Bash(git checkout *)", "Bash(git switch *)", "Bash(git rebase *)",
+        "Bash(git merge *)", "Bash(git reset *)", "Bash(git pull *)", "Bash(git fetch *)", "Bash(gh *)"],
+    },
+  };
+}
+
+export function ticketContext(train, t) {
+  const decisions = t.decisions.map((d) => `- ${d.id} (${d.by}, ${d.date}): ${d.decision}`).join("\n") || "- none";
+  const questions = t.questions.filter((q) => q.answer != null).map((q) => `- ${q.id}: ${q.question} → ${q.answer}`).join("\n") || "- none";
+  return [
+    `## This ticket (train ${train}; from .claude/state/trains/${train}.json, read-only for you)`,
+    `- Ticket: ${t.key} — ${t.title}`,
+    `- Safety: ${t.safety ?? "not recorded"}`,
+    `- Constraints: ${t.constraints}`,
+    `- Notes: ${t.notes}`,
+    `- Verify plan (not run while unattended; for the owner's review): ${t.verify_how}`,
+    `- Regression test: ${t.regression_test}`,
+    "Owner decisions (facts; never re-open them):",
+    decisions,
+    "Answered questions:",
+    questions,
+  ].join("\n");
+}
+
+function parseResult(file) {
+  let result = null, sessionId = null;
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    if (!line.trim()) continue;
+    let o;
+    try { o = JSON.parse(line); } catch { continue; }
+    if (o.session_id) sessionId = o.session_id;
+    if (o.type === "result") result = o;
+  }
+  const u = result?.usage ?? {};
+  return {
+    sessionId, isError: result == null || result.is_error === true || result.subtype !== "success",
+    message: result?.result ?? result?.subtype ?? "no result from the session",
+    usage: { input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, cache_read: u.cache_read_input_tokens ?? 0,
+      cache_write: u.cache_creation_input_tokens ?? 0, cost_usd: result?.total_cost_usd ?? null },
+  };
+}
+
+export function runSession({ train, key, phase, prompt, system, resume, claude = process.env.TRAIN_RUN_CLAUDE || "claude" }) {
+  mkdirSync(logDir(train), { recursive: true });
+  const n = readdirSync(logDir(train)).filter((f) => f.startsWith(`${key}-${phase}-`)).length + 1;
+  const log = join(logDir(train), `${key}-${phase}-${n}.jsonl`);
+  const args = ["-p", prompt, "--permission-mode", "dontAsk", "--settings", JSON.stringify(sessionSettings()),
+    "--setting-sources", "project", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+    "--append-system-prompt", system, "--output-format", "stream-json", "--verbose"];
+  if (resume) args.push("--resume", resume);
+  const started = now();
+  const fd = openSync(log, "w");
+  let p;
+  try {
+    p = spawnSync(claude, args, { stdio: ["ignore", fd, fd], timeout: SESSION_TIMEOUT_MS, env: { ...process.env, AGENT_KIT_UNATTENDED: "1" } });
+  } finally { closeSync(fd); }
+  const r = parseResult(log);
+  const interrupted = p.signal != null;
+  const failed = interrupted || p.status !== 0 || r.isError;
+  return {
+    record: { phase, started, ended: now(), session_id: r.sessionId, log, outcome: interrupted ? `interrupted (${p.signal})` : failed ? "failed" : "finished", usage: r.usage },
+    interrupted, failed, message: interrupted ? `the session was interrupted (${p.signal})` : r.message, sessionId: r.sessionId,
+  };
+}
+
+// ---------------------------------------------------------------- checkpoints and stops
+
+// Keeps every change of the ticket in one local commit on its branch. Never pushed, reviewed or merged.
+function checkpoint(key, label) {
+  const paths = dirtyPaths();
+  const diffCheck = git(["diff", "--check", "HEAD"], { allowFail: true }).ok ? "clean" : "failed";
+  if (!paths.length) return { commit: git(["rev-parse", "HEAD"]).out, made: false, diffCheck };
+  git(["add", "--", ...paths]);
+  git(["commit", "-q", "--no-verify", "-m", `${key}: ${label}`]);
+  return { commit: git(["rev-parse", "HEAD"]).out, made: true, diffCheck };
+}
+
+export function readStop(key) {
+  const file = join(ticketDir(key), "stop.json");
+  if (!existsSync(file)) return null;
+  try {
+    const s = JSON.parse(readFileSync(file, "utf8"));
+    const options = Array.isArray(s.options) ? s.options.filter((o) => text(o?.option)) : [];
+    if (!text(s.question) || options.length < 2 || !text(s.recommendation)) throw new Error("incomplete");
+    return { question: s.question.trim(), context: text(s.context) ? s.context.trim() : "see the ticket's notes",
+      options: options.map((o) => `${o.option.trim()} (+ ${o.pro ?? "?"}; − ${o.con ?? "?"})`), recommendation: s.recommendation.trim() };
+  } catch {
+    return { question: `The run stopped this ticket but its question file (${file}) could not be read. How should it continue?`,
+      context: `${ticketDir(key)}/`, options: ["continue from the kept work, after reading the run's notes (+ keeps the work; − you read the notes first)", "drop the ticket (+ no more spend; − the work waits on its branch)"],
+      recommendation: "read the notes in the ticket's state folder, then continue or drop" };
+  }
+}
+
+// A stop file is renamed once it has been turned into a question, so a resumed session starts without one.
+function retireStop(key) {
+  const file = join(ticketDir(key), "stop.json");
+  if (existsSync(file)) renameSync(file, join(ticketDir(key), `stop-${Date.now()}.json`));
+}
+
+function block(train, t, { reason, question }) {
+  const cp = checkpoint(t.key, `${CHECKPOINT_KIND} (${reason})`);
+  const fresh = ticketOf(train, t.key);
+  const patch = {
+    state: "blocked", reason,
+    blocked_work: { branch: fresh.branch, commit: cp.commit, reason, checkpoint_kind: CHECKPOINT_KIND, diff_check: cp.diffCheck,
+      checkpointed: cp.made, resumed_at: null },
+    run: { ...fresh.run, checkpoint: null },
+  };
+  if (question) patch.questions = [...fresh.questions, question];
+  update(train, t.key, patch);
+}
+
+function stopQuestion(t, stop) {
+  const n = t.questions.filter((q) => /^s[0-9]+$/.test(q.id)).length + 1;
+  return { id: `s${n}`, asked: today(), question: stop.question, context: stop.context, options: stop.options,
+    recommendation: stop.recommendation, blocking: true, default: null, answer: null };
+}
+
+// ---------------------------------------------------------------- one ticket
+
+function prepareBranch(train, t, base) {
+  if (t.state === "in_progress" && t.run?.checkpoint) {
+    // An interrupted run: back to its branch, and its checkpoint back into uncommitted work.
+    git(["checkout", "-q", t.branch]);
+    if (git(["rev-parse", "HEAD"]).out !== t.run.checkpoint) throw new Stop(`${t.key}: ${t.branch} moved since its checkpoint; check it by hand`);
+    git(["reset", "-q", "--soft", "HEAD~1"]);
+    update(train, t.key, { run: { ...t.run, checkpoint: null } });
+    return;
+  }
+  if (t.state === "in_progress") { git(["checkout", "-q", t.branch]); return; }
+  if (t.blocked_work) {
+    // Back from the owner's answer: the kept work continues where it stopped.
+    const w = t.blocked_work;
+    git(["checkout", "-q", w.branch]);
+    if (git(["rev-parse", "HEAD"]).out !== w.commit) throw new Stop(`${t.key}: ${w.branch} moved since its checkpoint; check it by hand`);
+    if (w.checkpointed) git(["reset", "-q", "--soft", "HEAD~1"]);
+    update(train, t.key, { state: "in_progress", reason: null, blocked_work: { ...w, resumed_at: now() },
+      run: { ...(t.run ?? { sessions: [] }), phase: t.run?.phase ?? "operate", checkpoint: null } });
+    return;
+  }
+  const branch = branchName(readJson(statePath(train)).rules.branch_prefix, t.key, t.title);
+  if (git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { allowFail: true }).ok) {
+    update(train, t.key, { state: "blocked", reason: `branch ${branch} already exists; rename it, then re-triage` });
+    return "skipped";
+  }
+  git(["checkout", "-q", "-b", branch, `origin/${base}`]);
+  update(train, t.key, { state: "in_progress", branch, run: { phase: "operate", commit: null, checkpoint: null, sessions: [] } });
+}
+
+function postOpRecord(key) {
+  const file = join(ticketDir(key), "post-op.md");
+  if (!existsSync(file)) return { mtime: 0 };
+  const body = readFileSync(file, "utf8");
+  const last = (label) => [...body.matchAll(new RegExp(`^${label}:\\s*(.+)$`, "gm"))].pop()?.[1]?.trim() ?? null;
+  return { mtime: statSync(file).mtimeMs, result: last("Result"), fingerprint: last("Fingerprint") };
+}
+
+function commitTicket(train, t, base, fingerprint) {
+  if (!dirtyPaths().length) return { error: "post-op ended clean but the ticket changed nothing" };
+  if (!/^[0-9a-f]{64}$/.test(fingerprint ?? "")) return { error: `post-op's record has no usable fingerprint (${fingerprint ?? "none"})` };
+  const cov = spawnSync("node", [KIT_TOOLS, "covered", "--hash", fingerprint, "--base", `origin/${base}`], { encoding: "utf8" });
+  if (cov.status !== 0) return { error: `the tree is not the one post-op reviewed (${(cov.stderr || cov.stdout).trim().split("\n").pop()})` };
+  git(["add", "-u"]);
+  const msg = `${t.key}: ${t.title}\n\nUnattended run of train ${train}. /post-op ended clean on this tree.\nNot yet reviewed by the owner: /ticket-train-review ${train} ${t.key}`;
+  const c = git(["commit", "-q", "-m", msg], { allowFail: true });
+  if (!c.ok) throw new Stop(`${t.key}: the commit failed (${c.err.split("\n").pop()}); the work is uncommitted on ${t.branch}`);
+  return { commit: git(["rev-parse", "HEAD"]).out };
+}
+
+// Returns "review", "question" or "failed" (a block that isn't a question). Throws Stop to end the whole run.
+function runTicket(train, start, base, rules) {
+  if (prepareBranch(train, start, base) === "skipped") return "failed";
+  let t = ticketOf(train, start.key);
+  let phase = t.run.phase;
+  while (phase !== "finished") {
+    const system = `${rules}\n\n${ticketContext(train, t)}`;
+    const before = phase === "post-op" ? postOpRecord(t.key).mtime : 0;
+    let s = runSession({ train, key: t.key, phase, prompt: `/${phase} ${t.key}`, system });
+    let sessions = [...t.run.sessions, s.record];
+    update(train, t.key, { run: { ...t.run, sessions } });
+    // post-op may end its session before an end state; the same session continues, at most twice.
+    for (let i = 0; phase === "post-op" && !s.failed && !existsSync(join(ticketDir(t.key), "stop.json"))
+      && !(postOpRecord(t.key).mtime > before && postOpRecord(t.key).result) && i < POST_OP_CONTINUES; i++) {
+      s = runSession({ train, key: t.key, phase, prompt: `Continue /post-op ${t.key} to its end state (clean or escalate), under the same rules.`, system, resume: s.sessionId });
+      sessions = [...sessions, s.record];
+      update(train, t.key, { run: { ...ticketOf(train, t.key).run, sessions } });
+    }
+    t = ticketOf(train, t.key);
+    if (s.interrupted || s.failed || stopRequested) {
+      const cp = checkpoint(t.key, `WIP checkpoint — interrupted (${phase})`);
+      update(train, t.key, { run: { ...t.run, checkpoint: cp.made ? cp.commit : null }, result: `interrupted in ${phase}: ${String(s.message).slice(0, 200)}` });
+      throw new Stop(`${t.key}: the ${phase} session ${s.failed && !s.interrupted ? "failed" : "was interrupted"} (${String(s.message).slice(0, 200)}). Run the same command again to resume this ticket.`);
+    }
+    const stop = readStop(t.key);
+    if (stop) {
+      const q = stopQuestion(t, stop);
+      retireStop(t.key);
+      block(train, t, { reason: `question ${q.id}: ${stop.question.slice(0, 120)}`, question: q });
+      return "question";
+    }
+    if (phase === "operate") {
+      update(train, t.key, { run: { ...t.run, phase: "post-op" } });
+      t = ticketOf(train, t.key); phase = "post-op"; continue;
+    }
+    const rec = postOpRecord(t.key);
+    if (!(rec.mtime > before) || !rec.result) {
+      block(train, t, { reason: "post-op did not finish: no end state after its sessions" });
+      return "failed";
+    }
+    if (/^escalate/.test(rec.result)) {
+      const q = stopQuestion(t, readStop(t.key) ?? { question: `/post-op ended escalate on ${t.key} without a stop file. Its escalation is in .claude/state/${t.key}/review-rounds.md. How should it continue?`,
+        context: `.claude/state/${t.key}/review-rounds.md`, options: ["apply the escalation's recommendation as written (+ keeps the work moving; − read it first)", "drop the ticket (+ no more spend; − the work waits on its branch)"],
+        recommendation: "read the escalation, then answer it in your own words" });
+      block(train, t, { reason: `question ${q.id}: post-op escalated`, question: q });
+      return "question";
+    }
+    const done = commitTicket(train, t, base, rec.fingerprint);
+    if (done.error) { block(train, t, { reason: `not committed: ${done.error}` }); return "failed"; }
+    update(train, t.key, { state: "review", result: `ready for review on ${t.branch}`, run: { ...t.run, phase: "finished", commit: done.commit } });
+    phase = "finished";
+  }
+  return "review";
+}
+
+// ---------------------------------------------------------------- the run
+
+function takeLock(path) {
+  const lock = `${path}.run.lock`;
+  let fd;
+  try { fd = openSync(lock, "wx"); } catch { throw new Stop(`another run holds ${lock}`); }
+  writeFileSync(fd, `pid ${process.pid} at ${now()}\n`);
+  closeSync(fd);
+  return () => { try { renameSync(lock, `${lock}.released`); } catch { process.stderr.write(`train-run: could not release ${lock}; rename it by hand\n`); } };
+}
+
+export function run(train, log = (m) => process.stdout.write(`${m}\n`)) {
+  const issues = problems(train);
+  if (issues.length) { log(`Train ${train} can't run:\n- ${issues.join("\n- ")}`); return 1; }
+  const path = statePath(train);
+  const release = takeLock(path);
+  // Ctrl-C reaches the running session too; with a listener here the runner outlives it, keeps the work in a
+  // checkpoint and releases the lock instead of dying mid-write.
+  const ignore = () => { stopRequested = true; log(`${now()} interrupt received: keeping the current work and stopping`); };
+  process.on("SIGINT", ignore); process.on("SIGTERM", ignore);
+  const startBranch = git(["rev-parse", "--abbrev-ref", "HEAD"]).out;
+  const startCommit = git(["rev-parse", "HEAD"]).out;
+  let outcome = "finished";
+  const tally = { review: 0, question: 0, failed: 0 };
+  let runIndex;
+  try {
+    const state = readJson(path);
+    const base = state.rules.base_branch;
+    runIndex = (state.runs ?? []).length;
+    update(train, "train", { runs: [...(state.runs ?? []), { started: now(), ended: null, outcome: null }] });
+    git(["fetch", "-q", "origin", base]);
+    const rules = readFileSync(RULES_FILE, "utf8");
+    let failedInRow = 0;
+    for (let t = nextTicket(readJson(path)); t && !stopRequested; t = nextTicket(readJson(path))) {
+      log(`${now()} ${t.key}: ${t.state === "in_progress" ? "resuming" : "starting"} — ${t.title}`);
+      const r = runTicket(train, t, base, rules);
+      tally[r]++;
+      log(`${now()} ${t.key}: ${r === "review" ? "ready for your review" : r === "question" ? "stopped with a question for you" : `blocked — ${ticketOf(train, t.key).reason}`}`);
+      if (dirtyPaths().length) throw new Stop(`the tree is not clean after ${t.key}; stopping so nothing mixes into the next ticket`);
+      failedInRow = r === "failed" ? failedInRow + 1 : 0;
+      if (failedInRow >= 2) { outcome = "circuit breaker: two tickets in a row blocked for a reason that isn't a question"; break; }
+    }
+  } catch (e) {
+    outcome = e instanceof Stop ? e.message : `internal error: ${e.message}`;
+    log(`${now()} run stopped: ${outcome}`);
+  } finally {
+    if (stopRequested && outcome === "finished") outcome = "stopped by the owner (Ctrl-C)";
+    try {
+      if (!dirtyPaths().length) git(["checkout", "-q", startBranch === "HEAD" ? startCommit : startBranch], { allowFail: true });
+      const s = readJson(path);
+      if (runIndex != null) update(train, "train", { runs: s.runs.map((r, i) => (i === runIndex ? { ...r, ended: now(), outcome, ...tally } : r)) });
+    } finally { release(); }
+  }
+  if (stopRequested) { log(`Run of ${train} stopped by you: ${outcome}. Run the same command to resume; /ticket-train-report ${train} reports what is done so far.`); return 3; }
+  log(`${now()} writing the return report`);
+  const rep = runSession({ train, key: "train", phase: "report", prompt: `/ticket-train-report ${train}`, system: readFileSync(RULES_FILE, "utf8") });
+  log(`Run of ${train} ended: ${outcome}. Ready for review ${tally.review} · stopped with a question ${tally.question} · blocked ${tally.failed}.`);
+  log(rep.failed ? `The report session failed (${rep.message}); run /ticket-train-report ${train} when you're back.` : `Return report: .claude/state/trains/${train}-report.md`);
+  log(`Next: /ticket-train-review ${train}`);
+  return outcome === "finished" ? 0 : 3;
+}
+
+// ---------------------------------------------------------------- CLI
+
+export function main(argv) {
+  const [command, train, ...rest] = argv;
+  if (!["check", "run"].includes(command) || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(train ?? "") || rest.length) {
+    process.stderr.write("usage: train-run.mjs check <train> | run <train>   (from the repo root)\n");
+    return 2;
+  }
+  if (command === "check") {
+    let issues;
+    try { issues = problems(train); } catch (e) { issues = [e.message]; }
+    const next = issues.length ? null : nextTicket(readJson(statePath(train)));
+    process.stdout.write(`${JSON.stringify({ train, ready: issues.length === 0, problems: issues, first: next?.key ?? null,
+      start: `node .claude/scripts/train-run.mjs run ${train}` })}\n`);
+    return issues.length ? 1 : 0;
+  }
+  return run(train);
+}
+
+const invoked = process.argv[1] && (() => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
+if (invoked) process.exitCode = main(process.argv.slice(2));

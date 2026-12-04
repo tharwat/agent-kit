@@ -24,7 +24,7 @@ Codex loads this file, not `CLAUDE.md`, so the must-never-miss lines are copied 
 Agents decide everything else. These need the owner's explicit yes at the time: <!-- codex-restate -->
 - **G1** Production builds and releases <!-- codex-restate -->
 - **G2** Writes to production data, except rows the agent created with `<SYNTHETIC_MARKER>` <!-- codex-restate -->
-- **G3** Merging to `<MAIN_BRANCH>`. With the ticket-trains pack installed, invoking `/ticket-train-run` approves that train's queue only <!-- codex-restate -->
+- **G3** Merging to `<MAIN_BRANCH>`. An unattended run never merges; its tickets wait for the owner's review <!-- codex-restate -->
 - **G4** Admin-override merges, or bypassing branch protection <!-- codex-restate -->
 - **G5** Destructive schema steps: DROP, final column removal, data deletion <!-- codex-restate -->
 - **G6** Making data readable by clients: policies, grants, public buckets <!-- codex-restate -->
@@ -94,7 +94,7 @@ Each skill is a separate invocation, not the whole pipeline; keep the ticket key
 - **Permissions and state:** plain, permitted edits for handoffs and `.claude/state/`. Never hide a path or switch
   tools to evade a restriction. If memory is missing, say so; never claim to have read it.
 - **Authorization:** loading a skill authorizes none of its side effects. A request to implement or run `$post-op`
-  is not a request to ship. `$discharge` authorizes its stated release; `$ticket-train-run` (ticket-trains pack) authorizes only that queue.
+  is not a request to ship. `$discharge` authorizes its stated release; nothing authorizes a merge while the owner is away.
 
 ## Parity
 

@@ -1,0 +1,269 @@
+// Copyright 2026 Tharwat Abdul-Malik. Part of agent-kit (MIT License).
+// Tests for train-run.mjs. Run: node --test <path to this file>
+//
+// Each test builds a throwaway repo (with a local bare "origin") under fs.mkdtemp and drives the runner against a fake
+// `claude` that acts out a plan: edit code, finish post-op clean, stop with a question, or fail. Nothing real runs and
+// nothing here deletes anything: the temp dirs are left for the OS to reap, by design.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { branchName, nextTicket, sessionSettings, slug } from "./train-run.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const KIT = join(HERE, "..", "..", "..");
+const sh = (cwd, cmd, args) => {
+  const p = spawnSync(cmd, args, { cwd, encoding: "utf8" });
+  assert.equal(p.status, 0, `${cmd} ${args.join(" ")}: ${p.stderr}`);
+  return p.stdout.trim();
+};
+const git = (cwd, ...args) => sh(cwd, "git", args);
+
+// The fake claude. Reads FAKE_PLAN (JSON: { "<prompt start>": action }) and appends each call to FAKE_CALLS.
+const FAKE = `#!/usr/bin/env node
+const fs = require("fs"), cp = require("child_process");
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("fake 1.0"); process.exit(0); }
+const prompt = args[args.indexOf("-p") + 1];
+fs.appendFileSync(process.env.FAKE_CALLS, JSON.stringify({ prompt, resume: args.includes("--resume"),
+  settings: JSON.parse(args[args.indexOf("--settings") + 1]), system: args[args.indexOf("--append-system-prompt") + 1] }) + "\\n");
+const plan = JSON.parse(fs.readFileSync(process.env.FAKE_PLAN, "utf8"));
+const key = Object.keys(plan).find((k) => prompt.startsWith(k));
+const action = key ? plan[key] : "noop";
+const ticket = (prompt.match(/[A-Z]+-[0-9]+/) || [""])[0];
+const dir = ".claude/state/" + ticket;
+const out = (ok, text) => { console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "sess-" + Date.now() }));
+  console.log(JSON.stringify({ type: "result", subtype: ok ? "success" : "error_during_execution", is_error: !ok, result: text,
+    session_id: "sess-1", usage: { input_tokens: 10, output_tokens: 5 }, total_cost_usd: 0.01 })); };
+fs.mkdirSync(dir, { recursive: true });
+if (action === "edit") {
+  fs.appendFileSync("app.js", "// change for " + ticket + "\\n");
+  fs.writeFileSync("new-" + ticket + ".test.js", "test\\n");
+  cp.execFileSync("git", ["add", "-N", "new-" + ticket + ".test.js"]);
+  fs.appendFileSync(dir + "/set-aside.md", "- [noted] a thing — app.js:1 — why: out of scope\\n");
+} else if (action === "clean") {
+  const h = cp.execFileSync("node", [".claude/scripts/kit-tools.mjs", "fingerprint", "--base", "origin/main"], { encoding: "utf8" }).trim();
+  fs.writeFileSync(dir + "/post-op.md", "# post-op\\nFingerprint: " + h + "\\nResult: clean\\n");
+} else if (action === "clean-then-edit") {
+  const h = cp.execFileSync("node", [".claude/scripts/kit-tools.mjs", "fingerprint", "--base", "origin/main"], { encoding: "utf8" }).trim();
+  fs.writeFileSync(dir + "/post-op.md", "Fingerprint: " + h + "\\nResult: clean\\n");
+  fs.appendFileSync("app.js", "// unreviewed\\n");
+} else if (action === "stop") {
+  fs.appendFileSync("app.js", "// half done " + ticket + "\\n");
+  fs.writeFileSync(dir + "/stop.json", JSON.stringify({ phase: "operate", question: "Should minors be screened here?", context: "app.js:2",
+    options: [{ option: "screen", pro: "safe", con: "slower" }, { option: "skip", pro: "fast", con: "risk" }], recommendation: "screen" }));
+} else if (action === "silent") {
+  // post-op ended its session with no end state
+} else if (action === "fail") { out(false, "usage limit reached"); process.exit(1); }
+else if (action === "report") { fs.mkdirSync(".claude/state/trains", { recursive: true }); fs.writeFileSync(".claude/state/trains/night-report.md", "# Return report\\n"); }
+out(true, "done");
+`;
+
+const vector = { input: "x", expected: "y", rejects: "z", source: "codex 2026-01-01" };
+const ticket = (key, extra = {}) => ({
+  key, state: "pending", title: `Fix the ${key} thing`, runtime_verifiable: true, verify_how: "GET / shows it",
+  regression_test: "none", constraints: "none", notes: "none", safety: "none", pr: null, branch: null, peer_review: "skip",
+  reason: null, result: null, contract: [{ id: "C1", class: "S4", invariant: "x", paths: "app.js", hostile_case: "x",
+    authority: "x", proof: "x", counterfactual: "x", vector, proved_by: null }], contract_note: null, threat_model: "honest mistakes",
+  triage: { date: "2026-01-01", status: "DONE", premise: "Reproduces", files: ["app.js"], summary: "fix it" },
+  questions: [], decisions: [], open_findings: [], code_review: null, blocked_work: null, ...extra,
+});
+
+function repo({ tickets = [ticket("ABC-1")], plan = {} } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "train-run-"));
+  const origin = join(root, "origin.git"), work = join(root, "work");
+  git(root, "init", "-q", "--bare", "-b", "main", origin);
+  git(root, "clone", "-q", origin, work);
+  git(work, "config", "user.email", "t@example.com"); git(work, "config", "user.name", "T");
+  git(work, "checkout", "-q", "-b", "main");
+  mkdirSync(join(work, ".claude/scripts"), { recursive: true });
+  mkdirSync(join(work, ".claude/ticket-trains"), { recursive: true });
+  copyFileSync(join(KIT, "core/scripts/kit-tools.mjs"), join(work, ".claude/scripts/kit-tools.mjs"));
+  copyFileSync(join(HERE, "train-state.mjs"), join(work, ".claude/scripts/train-state.mjs"));
+  copyFileSync(join(HERE, "train-run.mjs"), join(work, ".claude/scripts/train-run.mjs"));
+  copyFileSync(join(HERE, "..", "run", "run-rules.md"), join(work, ".claude/ticket-trains/run-rules.md"));
+  writeFileSync(join(work, ".gitignore"), ".claude/state/\n");
+  writeFileSync(join(work, "app.js"), "// app\n");
+  git(work, "add", "-A"); git(work, "commit", "-q", "-m", "init"); git(work, "push", "-q", "origin", "main");
+  mkdirSync(join(work, ".claude/state/trains"), { recursive: true });
+  writeFileSync(join(work, ".claude/state/trains/night.json"), JSON.stringify({
+    name: "night", revision: 0, created: "2026-01-01", procedure: ".claude/commands/ticket-train-run.md",
+    triage_required: true, triaged: "2026-01-01", halt: null, planning: { started: "2026-01-01T08:00:00Z", ended: "2026-01-01T08:30:00Z" }, runs: [],
+    rules: { sequential: true, base_branch: "main", branch_prefix: "feature/", test_commands: ".: npm test", adversarial: "none",
+      forbidden: ["any G1-G7 action"], pre_authorized: [] },
+    queue: tickets, candidates: [], unqueued_work: [], excluded: [],
+  }, null, 2));
+  const fake = join(root, "fake-claude.cjs");
+  writeFileSync(fake, FAKE); chmodSync(fake, 0o755);
+  writeFileSync(join(root, "plan.json"), JSON.stringify({ "/ticket-train-report": "report", ...plan }));
+  return { root, work, fake, calls: join(root, "calls.jsonl"), planFile: join(root, "plan.json") };
+}
+
+function runner(r, ...args) {
+  return spawnSync(process.execPath, [".claude/scripts/train-run.mjs", ...args], { cwd: r.work, encoding: "utf8",
+    env: { ...process.env, TRAIN_RUN_CLAUDE: r.fake, FAKE_PLAN: r.planFile, FAKE_CALLS: r.calls } });
+}
+const state = (r) => JSON.parse(readFileSync(join(r.work, ".claude/state/trains/night.json"), "utf8"));
+const calls = (r) => (existsSync(r.calls) ? readFileSync(r.calls, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
+
+// ------------------------------------------------------------ pure helpers
+
+test("branch names come from the prefix, the key and a short slug", () => {
+  assert.equal(slug("Fix: the  Thing (again)!"), "fix-the-thing-again");
+  assert.equal(branchName("feature/", "ABC-12", "Fix the thing"), "feature/abc-12-fix-the-thing");
+  assert.equal(branchName("feature/", "#42", "x"), "feature/42-x");
+  assert.ok(slug("a".repeat(80)).length <= 40);
+});
+
+test("sessions are sandboxed: localhost only, no secrets, no git history moves, no web", () => {
+  const s = sessionSettings();
+  assert.equal(s.sandbox.enabled, true);
+  assert.equal(s.sandbox.allowUnsandboxedCommands, false);
+  assert.deepEqual(s.sandbox.network.allowedDomains, ["localhost", "127.0.0.1"]);
+  for (const d of ["WebFetch", "WebSearch", "Read(**/.env)", "Bash(git push *)", "Bash(git commit *)", "Bash(git reset *)"]) assert.ok(s.permissions.deny.includes(d), d);
+});
+
+test("the next ticket is an interrupted one, then the first ready pending one", () => {
+  const q = [ticket("ABC-1", { state: "blocked", reason: "x" }), ticket("ABC-2", { questions: [{ id: "q1", question: "?", options: ["a", "b"], recommendation: "a", blocking: true, default: null, answer: null }] }), ticket("ABC-3")];
+  assert.equal(nextTicket({ queue: q }).key, "ABC-3");
+  assert.equal(nextTicket({ queue: [...q, ticket("ABC-4", { state: "in_progress" })] }).key, "ABC-4");
+  assert.equal(nextTicket({ queue: [ticket("ABC-1", { state: "review" })] }), null);
+});
+
+// ------------------------------------------------------------ the run
+
+test("check refuses a dirty tree, an untriaged train and a missing branch prefix", () => {
+  const r = repo();
+  writeFileSync(join(r.work, "app.js"), "// dirty\n");
+  let c = runner(r, "check", "night");
+  assert.equal(c.status, 1);
+  assert.match(JSON.parse(c.stdout).problems.join("\n"), /working tree is not clean/);
+  git(r.work, "stash", "-q");
+  const s = state(r); s.triaged = null; delete s.rules.branch_prefix;
+  writeFileSync(join(r.work, ".claude/state/trains/night.json"), JSON.stringify(s));
+  c = runner(r, "check", "night");
+  const p = JSON.parse(c.stdout).problems.join("\n");
+  assert.match(p, /isn't triaged/);
+  assert.match(p, /branch_prefix is missing/);
+  assert.equal(calls(r).length, 0, "check starts no session");
+});
+
+test("a clean ticket ends in review, committed on its own branch, with one fresh session per command", () => {
+  const r = repo({ plan: { "/operate": "edit", "/post-op": "clean" } });
+  const out = runner(r, "run", "night");
+  assert.equal(out.status, 0, out.stdout + out.stderr);
+  const t = state(r).queue[0];
+  assert.equal(t.state, "review");
+  assert.equal(t.branch, "feature/abc-1-fix-the-abc-1-thing");
+  assert.equal(git(r.work, "rev-parse", t.branch), t.run.commit);
+  assert.match(git(r.work, "log", "-1", "--format=%B", t.branch), /^ABC-1: Fix the ABC-1 thing[\s\S]*Not yet reviewed by the owner/);
+  assert.doesNotMatch(git(r.work, "log", "-1", "--format=%B", t.branch), /Co-Authored-By|Generated with/);
+  assert.match(git(r.work, "show", "--stat", "--format=", t.branch), /new-ABC-1\.test\.js/);
+  assert.equal(git(r.work, "rev-parse", "--abbrev-ref", "HEAD"), "main", "back on the starting branch");
+  assert.equal(git(r.work, "ls-remote", "origin", t.branch), "", "nothing pushed");
+  const c = calls(r);
+  assert.deepEqual(c.map((x) => x.prompt), ["/operate ABC-1", "/post-op ABC-1", "/ticket-train-report night"]);
+  assert.ok(c.every((x) => !x.resume), "each command is a fresh session");
+  assert.match(c[0].system, /a stop is a stop/i);
+  assert.match(c[0].system, /Ticket: ABC-1/);
+  assert.equal(t.run.sessions.length, 2);
+  assert.equal(t.run.sessions[0].usage.input, 10);
+  assert.equal(state(r).runs[0].outcome, "finished");
+  assert.ok(existsSync(join(r.work, ".claude/state/trains/night.json.run.lock.released")));
+  assert.ok(existsSync(join(r.work, ".claude/state/trains/night-report.md")));
+});
+
+test("a stop keeps the work in a local checkpoint, asks the owner, and the run moves on", () => {
+  const r = repo({ tickets: [ticket("ABC-1"), ticket("ABC-2")], plan: { "/operate ABC-1": "stop", "/operate ABC-2": "edit", "/post-op ABC-2": "clean" } });
+  const out = runner(r, "run", "night");
+  assert.equal(out.status, 0, out.stdout + out.stderr);
+  const [a, b] = state(r).queue;
+  assert.equal(a.state, "blocked");
+  assert.match(a.reason, /^question s1: Should minors be screened here\?/);
+  assert.equal(a.questions[0].blocking, true);
+  assert.equal(a.questions[0].default, null);
+  assert.equal(a.questions[0].recommendation, "screen");
+  assert.equal(a.blocked_work.checkpointed, true);
+  assert.equal(git(r.work, "rev-parse", a.branch), a.blocked_work.commit);
+  assert.match(git(r.work, "show", a.blocked_work.commit, "--", "app.js"), /half done ABC-1/);
+  assert.equal(a.run.phase, "operate", "it resumes in the phase it stopped in");
+  assert.ok(!existsSync(join(r.work, ".claude/state/ABC-1/stop.json")), "the stop file is retired, not deleted");
+  assert.ok(readdirSync(join(r.work, ".claude/state/ABC-1")).some((f) => /^stop-\d+\.json$/.test(f)));
+  assert.equal(b.state, "review");
+  assert.ok(!calls(r).some((c) => c.prompt === "/post-op ABC-1"), "a stopped ticket runs nothing more");
+});
+
+test("after the owner answers, the next run resumes the stopped ticket on its checkpoint", () => {
+  const r = repo({ plan: { "/operate": "stop" } });
+  runner(r, "run", "night");
+  const s = state(r); const t = s.queue[0];
+  t.questions[0].answer = "screen";
+  t.decisions.push({ id: "s1", decision: "screen", by: "owner", date: "2026-01-02" });
+  t.state = "pending"; t.reason = null;
+  writeFileSync(join(r.work, ".claude/state/trains/night.json"), JSON.stringify(s));
+  writeFileSync(r.planFile, JSON.stringify({ "/operate": "edit", "/post-op": "clean", "/ticket-train-report": "report" }));
+  const out = runner(r, "run", "night");
+  assert.equal(out.status, 0, out.stdout + out.stderr);
+  const after = state(r).queue[0];
+  assert.equal(after.state, "review");
+  assert.ok(after.blocked_work.resumed_at, "the checkpoint record is kept, with when it resumed");
+  const files = git(r.work, "show", after.run.commit, "--", "app.js");
+  assert.match(files, /half done ABC-1/, "the checkpointed work is part of the final commit");
+  assert.equal(git(r.work, "rev-list", "--count", `origin/main..${after.branch}`), "1", "the checkpoint was folded back, not stacked");
+  const resumed = calls(r).filter((c) => c.prompt === "/operate ABC-1").pop();
+  assert.match(resumed.system, /s1 \(owner, 2026-01-02\): screen/);
+});
+
+test("a failed session stops the run; the same command resumes that ticket", () => {
+  const r = repo({ tickets: [ticket("ABC-1"), ticket("ABC-2")], plan: { "/operate ABC-1": "edit", "/post-op ABC-1": "fail" } });
+  const out = runner(r, "run", "night");
+  assert.equal(out.status, 3);
+  assert.match(out.stdout, /post-op session failed/);
+  let [a, b] = state(r).queue;
+  assert.equal(a.state, "in_progress");
+  assert.equal(a.run.phase, "post-op");
+  assert.ok(a.run.checkpoint);
+  assert.equal(b.state, "pending", "the run stopped instead of moving on");
+  assert.equal(git(r.work, "status", "--porcelain"), "");
+  writeFileSync(r.planFile, JSON.stringify({ "/post-op": "clean", "/operate": "edit", "/ticket-train-report": "report" }));
+  assert.equal(runner(r, "run", "night").status, 0);
+  [a, b] = state(r).queue;
+  assert.equal(a.state, "review");
+  assert.equal(b.state, "review");
+  assert.equal(git(r.work, "rev-list", "--count", `origin/main..${a.branch}`), "1");
+});
+
+test("post-op that ends without an end state is continued in the same session, then blocked", () => {
+  const r = repo({ tickets: [ticket("ABC-1"), ticket("ABC-2"), ticket("ABC-3")], plan: { "/operate": "edit", "/post-op": "silent", "Continue /post-op": "silent" } });
+  const out = runner(r, "run", "night");
+  assert.equal(out.status, 3);
+  const q = state(r).queue;
+  assert.equal(q[0].state, "blocked");
+  assert.match(q[0].reason, /post-op did not finish/);
+  assert.equal(calls(r).filter((c) => c.prompt.startsWith("Continue /post-op ABC-1")).length, 2);
+  assert.ok(calls(r).filter((c) => c.prompt.startsWith("Continue")).every((c) => c.resume));
+  assert.equal(q[2].state, "pending", "two non-question blocks in a row trip the circuit breaker");
+  assert.match(state(r).runs[0].outcome, /circuit breaker/);
+});
+
+test("a tree that changed after post-op is never committed", () => {
+  const r = repo({ plan: { "/operate": "edit", "/post-op": "clean-then-edit" } });
+  runner(r, "run", "night");
+  const t = state(r).queue[0];
+  assert.equal(t.state, "blocked");
+  assert.match(t.reason, /not committed: the tree is not the one post-op reviewed/);
+  assert.match(git(r.work, "log", "-1", "--format=%s", t.branch), /WIP checkpoint — blocked/);
+});
+
+test("a second run waits for the first: the run lock", () => {
+  const r = repo({ plan: { "/operate": "edit", "/post-op": "clean" } });
+  writeFileSync(join(r.work, ".claude/state/trains/night.json.run.lock"), "pid 1\n");
+  const out = runner(r, "run", "night");
+  assert.equal(out.status, 1);
+  assert.match(out.stdout, /another run holds/);
+  assert.equal(calls(r).length, 0);
+});

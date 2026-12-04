@@ -261,8 +261,48 @@ test("code_review: no capped end state; nit is a disposition and a class (kit 1.
   assert.equal(patch(s, "ABC-1", { code_review: { ...cr, dispositions: [...cr.dispositions, nit] } }).revision, 1);
 });
 
+const runRec = (extra = {}) => ({ phase: "finished", commit: "0123abc", checkpoint: null, sessions: [
+  { phase: "operate", started: "2026-01-03T01:00:00Z", ended: "2026-01-03T01:30:00Z", outcome: "finished" }], ...extra });
+
+test("an unattended run ends a ticket in review or blocked, never done (kit 1.14.0)", () => {
+  const s = train([triaged("ABC-1", { state: "in_progress", branch: "feature/abc-1-x", pr: 12, contract: [row("C1", { vector, proved_by })] })]);
+  assert.throws(() => patch(s, "ABC-1", { state: "done" }), /invalid transition in_progress -> done/);
+  assert.throws(() => patch(s, "ABC-1", { state: "needs_verify" }), /invalid transition in_progress -> needs_verify/);
+  assert.throws(() => patch(s, "ABC-1", { state: "review" }), /in review without a branch and the run's commit/);
+  const r = patch(s, "ABC-1", { state: "review", run: runRec() });
+  assert.equal(r.queue[0].state, "review");
+  assert.deepEqual(summarize(r).in_review, ["ABC-1"]);
+  assert.throws(() => patch(r, "ABC-1", { state: "pending" }), /invalid transition review -> pending/);
+  assert.equal(patch(r, "ABC-1", { state: "blocked", reason: "set aside at review — not now" }).queue[0].state, "blocked");
+});
+
+test("run sessions, run starts and the review start are append-only", () => {
+  const s = train([triaged("ABC-1", { state: "in_progress", branch: "b", run: runRec({ phase: "post-op", commit: null }) })]);
+  assert.throws(() => patch(s, "ABC-1", { run: null }), /erase the run record/);
+  assert.throws(() => patch(s, "ABC-1", { run: runRec({ phase: "post-op", commit: null, sessions: [] }) }), /run.sessions is append-only/);
+  assert.throws(() => patch(s, "ABC-1", { run: runRec({ phase: "lunch" }) }), /run.phase must be one of/);
+  const withRun = patch(s, "train", { runs: [{ started: "2026-01-03T01:00:00Z", ended: null, outcome: null }] });
+  const ended = patch(withRun, "train", { runs: [{ started: "2026-01-03T01:00:00Z", ended: "2026-01-03T05:00:00Z", outcome: "finished" }] });
+  assert.throws(() => patch(ended, "train", { runs: [{ started: "2026-01-03T01:00:00Z", ended: "2026-01-03T06:00:00Z", outcome: "x" }] }), /runs is append-only/);
+  assert.throws(() => patch(ended, "train", { runs: [] }), /runs is append-only/);
+  const rv = patch(ended, "ABC-1", { review: { started: "2026-01-03T09:00:00Z", ended: null, outcome: null } });
+  assert.throws(() => patch(rv, "ABC-1", { review: { started: "2026-01-03T10:00:00Z", ended: null, outcome: null } }), /review.started is recorded once/);
+});
+
+test("summary reports the owner's minutes per merged ticket", () => {
+  const merged = (key, start, end) => triaged(key, { state: "done", branch: "b", pr: 3, contract: [row("C1", { vector, proved_by })],
+    run: runRec(), review: { started: start, ended: end, outcome: "merged" } });
+  const s = { ...train([merged("ABC-1", "2026-01-03T09:00:00Z", "2026-01-03T09:20:00Z"), merged("ABC-2", "2026-01-03T10:00:00Z", "2026-01-03T10:10:00Z")]),
+    planning: { started: "2026-01-02T08:00:00Z", ended: "2026-01-02T08:40:00Z" } };
+  const m = summarize(s).owner_minutes;
+  assert.equal(m.planning, 40);
+  assert.equal(m.planning_share, 20);
+  assert.equal(m.merged, 2);
+  assert.equal(m.per_merged_ticket, 35);
+});
+
 test("done and needs_verify need a PR, every row proved, nothing open", () => {
-  const base = triaged("ABC-1", { state: "in_progress" });
+  const base = triaged("ABC-1", { state: "review", branch: "feature/abc-1-x", run: runRec() });
   const s = train([base]);
   assert.throws(() => patch(s, "ABC-1", { state: "done" }), /without a recorded PR/);
   assert.throws(() => patch(s, "ABC-1", { state: "done", pr: 12 }), /not proved: C1/);

@@ -20,7 +20,7 @@ Run `summary` on every `*.json` in `.claude/state/trains/` (say so plainly if th
 
 ```
 TRAINS
-  <train>   created <date>   <done>/<total> done   [N in_progress] [N pending] [N blocked] [N needs_verify] [HALTED]
+  <train>   created <date>   <done>/<total> done   [N in review] [N in_progress] [N pending] [N blocked] [N needs_verify] [HALTED]
 ```
 
 Then: "Run `/ticket-train-status <train>` for detail."
@@ -37,34 +37,34 @@ TICKET TRAIN: <train>   base: <base_branch>   created <date>   triaged <date | N
 | Ticket | State | PR | Result / verify plan |
 |---|---|---|---|
 | <key> | ✅ done | #N | <result, ~90 chars> |
-| <key> | 🔄 in_progress | #N | <result, or verify_how> |
+| <key> | 👀 review | — | <branch> · <SAFETY: why, when not none> · /ticket-train-review <train> <key> |
+| <key> | 🔄 in_progress | — | run phase <operate | post-op> · <result> |
 | <key> | ⏳ pending | — | <verify_how> [triaged · N decisions · review: run|skip|undecided · cr rounds N · <end_state>] |
 | <key> | ❓ awaiting_answer | — | q1: <question, truncated> |
 | <key> | ⚠️ needs_verify | #N | <what isn't confirmed; fix-forward key> |
-| <key> | 🔁 own gate failing | — | <gate> · checkpoint <branch> |
-| <key> | ⏸ peer finding | — | <finding id> · <unresolved findings> · checkpoint <branch> |
-| <key> | ⏸ review escalation | — | cr-e<n> · round <N> · <end_state> |
+| <key> | ⏸ stopped by the run | — | s<n>: <question, truncated> · checkpoint <branch> |
 | <key> | ⛔ blocked | — | <reason> |
 
-Summary: <done>/<total> done · <n> pending · <n> awaiting_answer · <n> in_progress · <n> blocked · <n> needs_verify
+Summary: <done>/<total> done · <n> in review · <n> pending · <n> awaiting_answer · <n> in_progress · <n> blocked · <n> needs_verify
+Runs: <started → ended · outcome · review/question/failed counts>, one line each | none yet
+Your minutes per merged ticket: <owner_minutes.per_merged_ticket> over <merged> tickets (planning <planning> min) | not yet
 Open questions: <ticket qN (blocking | default: …): question> | none
 Constraints in play: <ticket — constraints, for each that isn't "none"> | none
 Candidates not queued: <key (after <ticket>) — why> | none
 Unqueued work: <one line each> | none
 Excluded: <key — reason — unblock_by> | none
-Next action: </ticket-train-triage <train> (not triaged | N questions | N circuit-breaker stops | halted) |
-              /ticket-train-run <train> (continues at <next>) | train complete | blocked — see reasons above>
+Next action: </ticket-train-review <train> (N in review) | /ticket-train-triage <train> (not triaged | N questions |
+              N stopped by the run) | /ticket-train-run <train> (N ready) | train complete | blocked — see reasons above>
 ```
 
 Rules for the detail view:
 
 - **`needs_verify` is not done.** It is merged but its post-merge check didn't confirm, and the ticket is still
   open. Never count it as done or call the train complete while one remains (`summary` reports `complete: false`).
-- Row by `reason` prefix: `own gate failing` → 🔁; `question pr-f` → ⏸ peer finding; `question cr-e` → ⏸ review
-  escalation; any other `question` → ❓ (listed under Open questions). All of these point the next action at
-  `/ticket-train-triage`, never at the run.
-- `in_progress` with no run going in another session means a run was interrupted: say "interrupted;
-  `/ticket-train-run <train>` resumes, but check `git status` and the `<BRANCH_PREFIX>` branch first."
+- Row by `reason` prefix: `question s` → ⏸ stopped by the run; any other `question` → ❓. Both are listed under
+  Open questions and point the next action at `/ticket-train-triage`, never at the run.
+- `in_progress` with no run going (no `.claude/state/trains/<train>.json.run.lock`) means a run was interrupted: say
+  "interrupted; `node .claude/scripts/train-run.mjs run <train>` resumes it from its checkpoint."
 - `review:` is the ticket's `peer_review` decision (`undecided` when null). A skipped peer review is a decision,
   never a warning.
-- Truncate long `result` and `notes`; the state file and `TRAIN RESULT` comments hold the full record.
+- Truncate long `result` and `notes`; the state file and the return report hold the full record.

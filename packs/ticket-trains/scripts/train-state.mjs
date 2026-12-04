@@ -21,16 +21,20 @@ import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 
-export const STATES = Object.freeze(["pending", "awaiting_answer", "in_progress", "blocked", "done", "needs_verify"]);
+export const STATES = Object.freeze(["pending", "awaiting_answer", "in_progress", "review", "blocked", "done", "needs_verify"]);
 // blocked returns to the queue only through /ticket-train-triage (blocked -> pending). done is final.
+// Nothing merges while the owner is away (kit 1.14.0): the unattended run ends a ticket at `review` (committed on its
+// branch) or `blocked`; only the owner's review (/ticket-train-review) takes it on to done or needs_verify.
 export const TRANSITIONS = Object.freeze({
   pending: ["awaiting_answer", "in_progress", "blocked"],
   awaiting_answer: ["pending", "blocked"],
-  in_progress: ["blocked", "done", "needs_verify"],
+  in_progress: ["blocked", "review"],
+  review: ["done", "needs_verify", "blocked"],
   blocked: ["pending"],
   done: [],
   needs_verify: ["done", "blocked"],
 });
+export const RUN_PHASES = Object.freeze(["operate", "post-op", "finished"]);
 export const DISPOSITIONS = Object.freeze(["must-fix", "noted", "nit", "follow-up", "own ticket", "open class", "rejected", "already decided", "needs owner", "repeat"]);
 // post-op round rule 6 (kit 1.8.0): no `capped`; a ticket ends clean or goes to the owner.
 export const END_STATES = Object.freeze(["clean", "escalate"]);
@@ -49,6 +53,7 @@ class Refusal extends Error {}
 const refuse = (message) => { throw new Refusal(message); };
 const same = (a, b) => isDeepStrictEqual(a, b);
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const SHA = /^[0-9a-f]{7,64}$/;
 const text = (v) => typeof v === "string" && v.trim().length > 0;
 const cell = (v) => text(v) && !PLACEHOLDER.test(v.trim());
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -141,9 +146,31 @@ function checkBlockedWork(ticket) {
   if (w == null) return;
   const where = `ticket ${ticket.key} blocked_work`;
   if (!isObject(w)) refuse(`${where} must be an object or null`);
-  if (!text(w.branch) || !/^[0-9a-f]{7,64}$/.test(w.commit ?? "") || !text(w.reason)) refuse(`${where} needs branch, commit and reason`);
+  if (!text(w.branch) || !SHA.test(w.commit ?? "") || !text(w.reason)) refuse(`${where} needs branch, commit and reason`);
   if (w.checkpoint_kind !== CHECKPOINT_KIND) refuse(`${where}.checkpoint_kind must be "${CHECKPOINT_KIND}"`);
   if (!["clean", "failed"].includes(w.diff_check)) refuse(`${where}.diff_check must be clean or failed`);
+}
+
+// The unattended run's own record (train-run.mjs): where the ticket is, its branch and every session it started.
+function checkRun(ticket) {
+  const r = ticket.run;
+  if (r == null) return;
+  const where = `ticket ${ticket.key} run`;
+  if (!isObject(r)) refuse(`${where} must be an object or null`);
+  if (!RUN_PHASES.includes(r.phase)) refuse(`${where}.phase must be one of ${RUN_PHASES.join(", ")}`);
+  if (r.commit != null && !SHA.test(r.commit)) refuse(`${where}.commit must be a commit hash or null`);
+  if (r.checkpoint != null && !SHA.test(r.checkpoint)) refuse(`${where}.checkpoint must be a commit hash or null`);
+  if (!Array.isArray(r.sessions)) refuse(`${where}.sessions must be a list`);
+  for (const s of r.sessions) {
+    if (!isObject(s) || !text(s.phase) || !text(s.started) || !text(s.outcome)) refuse(`${where}: each session is { phase, started, ended, session_id, outcome, usage }`);
+  }
+}
+
+function checkReview(ticket) {
+  const r = ticket.review;
+  if (r == null) return;
+  if (!isObject(r) || !text(r.started)) refuse(`ticket ${ticket.key} review must be { started, ended, outcome } or null`);
+  if (r.ended != null && !text(r.ended)) refuse(`ticket ${ticket.key} review.ended must be a time or null`);
 }
 
 function checkTicket(ticket) {
@@ -154,6 +181,8 @@ function checkTicket(ticket) {
   if (typeof ticket.runtime_verifiable !== "boolean") refuse(`ticket ${k}: runtime_verifiable must be true or false`);
   for (const key of ["verify_how", "regression_test", "constraints", "notes"]) if (typeof ticket[key] !== "string") refuse(`ticket ${k}: ${key} must be a string ("none" when empty)`);
   if (ticket.state === "blocked" && !text(ticket.reason)) refuse(`ticket ${k} is blocked without a reason`);
+  if (ticket.safety != null && !text(ticket.safety)) refuse(`ticket ${k}: safety must be "none" or the reason its review must be full`);
+  if (ticket.state === "review" && (!text(ticket.branch) || !SHA.test(ticket.run?.commit ?? ""))) refuse(`ticket ${k} is in review without a branch and the run's commit`);
   if (ticket.pr != null && (!Number.isInteger(ticket.pr) || ticket.pr < 1)) refuse(`ticket ${k}: pr must be a PR number or null`);
   if (ticket.peer_review != null && !["run", "skip"].includes(ticket.peer_review)) refuse(`ticket ${k}: peer_review must be "run", "skip" or null`);
   if (ticket.triage != null) {
@@ -172,6 +201,8 @@ function checkTicket(ticket) {
   checkFindings(ticket);
   checkCodeReview(ticket);
   checkBlockedWork(ticket);
+  checkRun(ticket);
+  checkReview(ticket);
 }
 
 // What makes a ticket executable-ready: a triage record and either a full contract (threat model, at least one
@@ -211,6 +242,11 @@ export function checkState(state) {
     keys.add(ticket.key);
   }
   for (const x of state.excluded) if (!isObject(x) || !text(x.key) || !text(x.reason)) refuse("each excluded entry is { key, reason, unblock_by }");
+  if (state.planning != null && (!isObject(state.planning) || !text(state.planning.started))) refuse("planning must be { started, ended } or null");
+  if (state.runs != null) {
+    if (!Array.isArray(state.runs)) refuse("runs must be a list");
+    for (const r of state.runs) if (!isObject(r) || !text(r.started)) refuse("each run is { started, ended, outcome }");
+  }
   return state;
 }
 
@@ -263,6 +299,11 @@ function keepTicket(before, after) {
   }
   if (before.blocked_work != null && after.blocked_work == null) refuse(`ticket ${k}: blocked_work is kept as evidence until the ticket is done`);
   if (before.pr != null && after.pr == null) refuse(`ticket ${k}: a recorded PR number is never cleared`);
+  if (before.run != null) {
+    if (after.run == null) refuse(`ticket ${k}: update would erase the run record`);
+    appendOnly(`ticket ${k} run.sessions`, before.run.sessions, after.run.sessions);
+  }
+  if (before.review?.started != null && after.review?.started !== before.review.started) refuse(`ticket ${k}: review.started is recorded once`);
 
   if (after.state === "pending" && ["blocked", "awaiting_answer"].includes(before.state)) {
     const open = unansweredBlocking(after);
@@ -289,6 +330,9 @@ function keepTrain(before, after) {
   for (const key of ["name", "created"]) if (after[key] !== before[key]) refuse(`${key} is immutable`);
   for (const key of ["forbidden", "pre_authorized", "base_branch"]) if (!same(after.rules[key], before.rules[key])) refuse(`rules.${key} is recorded once, at create, and never changed`);
   appendOnly("unqueued_work", before.unqueued_work, after.unqueued_work);
+  // A run's start is fixed once written; only its end and outcome are filled in later.
+  appendOnly("runs", before.runs, after.runs, (a, b) => a.started === b?.started && a.ended == null);
+  if (before.planning?.started != null && after.planning?.started !== before.planning.started) refuse("planning.started is recorded once");
   const old = new Map(before.queue.map((t) => [t.key, t]));
   for (const ticket of after.queue) keepTicket(old.get(ticket.key) ?? NEW_ENTRY, ticket);
   const now = new Set(after.queue.map((t) => t.key));
@@ -326,6 +370,12 @@ export function newTrain(state) {
 
 // ---------------------------------------------------------------- summary (read-only)
 
+const round1 = (n) => (n == null ? null : Math.round(n * 10) / 10);
+function minutes(start, end) {
+  const a = Date.parse(start ?? ""), b = Date.parse(end ?? "");
+  return Number.isFinite(a) && Number.isFinite(b) && b >= a ? round1((b - a) / 60_000) : null;
+}
+
 export function summarize(state, key) {
   checkState(state);
   const counts = Object.fromEntries(STATES.map((s) => [s, 0]));
@@ -333,6 +383,9 @@ export function summarize(state, key) {
   const ticketView = (t) => ({
     key: t.key, state: t.state, title: t.title, pr: t.pr ?? null, reason: t.reason ?? null, result: t.result ?? null,
     peer_review: t.peer_review ?? "undecided", verify_how: t.verify_how, constraints: t.constraints,
+    safety: t.safety ?? "not recorded", branch: t.branch ?? null,
+    run: t.run ? { phase: t.run.phase, commit: t.run.commit ?? null, sessions: t.run.sessions.length } : null,
+    review_minutes: minutes(t.review?.started, t.review?.ended),
     triaged: t.triage != null, triage_gaps: triageGaps(t),
     decisions: t.decisions.length, defaults: t.decisions.filter((d) => d.by === "default").length,
     code_review: t.code_review ? { rounds: t.code_review.rounds, end_state: t.code_review.end_state ?? null, extra_round: t.code_review.extra_round, redesign: t.code_review.redesign ?? null } : null,
@@ -356,6 +409,12 @@ export function summarize(state, key) {
     if (qs.length) notReady.push(`${t.key}: unanswered blocking ${qs.map((q) => q.id).join(", ")}`);
   }
   if (state.halt != null) notReady.push(`halted: ${state.halt}`);
+  // The owner's minutes per merged ticket: their share of the planning session plus their own review. Wall-clock, so
+  // an upper bound on attention, not a measure of it.
+  const merged = state.queue.filter((t) => t.state === "done" && t.review?.ended != null);
+  const planning = minutes(state.planning?.started, state.planning?.ended);
+  const planningShare = planning == null ? null : planning / Math.max(state.queue.length, 1);
+  const perTicket = merged.map((t) => minutes(t.review.started, t.review.ended) + (planningShare ?? 0));
   return {
     train: state.name, revision: state.revision, created: state.created, triaged: state.triaged ?? null,
     base_branch: state.rules.base_branch, adversarial: state.rules.adversarial, halt: state.halt ?? null,
@@ -363,6 +422,10 @@ export function summarize(state, key) {
     // needs_verify is merged but not confirmed: it is never counted as done.
     done: counts.done, complete: state.queue.every((t) => t.state === "done"),
     next: pending[0]?.key ?? null, ready_to_run: notReady.length === 0 && pending.length > 0, not_ready: notReady,
+    in_review: state.queue.filter((t) => t.state === "review").map((t) => t.key),
+    owner_minutes: { planning, planning_share: round1(planningShare), merged: merged.length,
+      per_merged_ticket: perTicket.length ? round1(perTicket.reduce((a, b) => a + b, 0) / perTicket.length) : null },
+    runs: state.runs ?? [],
     tickets: state.queue.map(ticketView),
     candidates: state.candidates, unqueued_work: state.unqueued_work, excluded: state.excluded,
   };
@@ -383,7 +446,7 @@ export function renameOldKeys(value) {
   return value;
 }
 
-function readJson(path) {
+export function readJson(path) {
   let raw;
   try { raw = readFileSync(path, "utf8"); } catch (e) { refuse(`cannot read ${path}: ${e.code ?? e.message}`); }
   try { return renameOldKeys(JSON.parse(raw)); } catch (e) { if (e instanceof Refusal) throw e; refuse(`${path} is not valid JSON: ${e.message}`); }

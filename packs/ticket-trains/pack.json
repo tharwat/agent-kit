@@ -1,7 +1,7 @@
 {
   "name": "ticket-trains",
-  "version": "1.2.0",
-  "description": "Queue several triaged tickets and run them unattended, one at a time, with locked and validated state.",
+  "version": "2.0.0",
+  "description": "Plan a batch of independent tickets, run them unattended in fresh sandboxed sessions (nothing live, nothing merged), and review each on return.",
   "kind": "workflow",
   "requires": [
     "core"
@@ -10,7 +10,7 @@
   "detect": {
     "files": [],
     "package_deps": [],
-    "ask": "Do you want ticket trains (queue several triaged tickets and run them unattended)?"
+    "ask": "Do you want ticket trains (plan a batch of tickets, run them unattended, review each when you're back)?"
   },
   "facts": [],
   "files": [
@@ -31,6 +31,14 @@
       "dest": ".claude/commands/ticket-train-run.md"
     },
     {
+      "src": "commands/ticket-train-report.md",
+      "dest": ".claude/commands/ticket-train-report.md"
+    },
+    {
+      "src": "commands/ticket-train-review.md",
+      "dest": ".claude/commands/ticket-train-review.md"
+    },
+    {
       "src": "commands/ticket-train-status.md",
       "dest": ".claude/commands/ticket-train-status.md"
     },
@@ -41,14 +49,25 @@
     {
       "src": "scripts/train-state.test.mjs",
       "dest": ".claude/scripts/train-state.test.mjs"
+    },
+    {
+      "src": "scripts/train-run.mjs",
+      "dest": ".claude/scripts/train-run.mjs"
+    },
+    {
+      "src": "run/run-rules.md",
+      "dest": ".claude/ticket-trains/run-rules.md"
     }
   ],
   "hooks": [],
   "permissions": {
     "allow": [
-      "Bash(node .claude/scripts/train-state.mjs *)"
+      "Bash(node .claude/scripts/train-state.mjs *)",
+      "Bash(node .claude/scripts/train-run.mjs check *)"
     ],
-    "deny": []
+    "deny": [
+      "Bash(node .claude/scripts/train-run.mjs run *)"
+    ]
   },
   "mcp": {},
   "env": [],
