@@ -410,3 +410,14 @@ test("the kit workflow still needs a full contract; a project's own workflow nee
   assert.equal(c.status, 1);
   assert.match(JSON.parse(c.stdout).problems.join("\n"), /no ticket is ready/);
 });
+
+test("a project's own workflow doesn't need the kit's helper; the kit workflow does", () => {
+  const r = repo({ tickets: [ownTicket("ABC-1")], workflow: PROJECT });
+  spawnSync("git", ["mv", ".claude/scripts/kit-tools.mjs", ".claude/scripts/kit-tools.mjs.pre-agent-kit"], { cwd: r.work });
+  git(r.work, "commit", "-q", "-m", "no kit helper");
+  assert.equal(runner(r, "check", "night").status, 0);
+  const k = repo();
+  spawnSync("git", ["mv", ".claude/scripts/kit-tools.mjs", ".claude/scripts/kit-tools.mjs.pre-agent-kit"], { cwd: k.work });
+  git(k.work, "commit", "-q", "-m", "no kit helper");
+  assert.match(JSON.parse(runner(k, "check", "night").stdout).problems.join("\n"), /kit-tools\.mjs is missing/);
+});

@@ -111,7 +111,8 @@ export function problems(train, { claude = process.env.TRAIN_RUN_CLAUDE || "clau
   const dirty = dirtyPaths();
   if (dirty.length) out.push(`the working tree is not clean (commit or stash first): ${dirty.slice(0, 5).join(", ")}${dirty.length > 5 ? ", …" : ""}`);
   if (!existsSync(RULES_FILE)) out.push(`${RULES_FILE} is missing: reinstall the ticket-trains pack`);
-  if (!existsSync(KIT_TOOLS)) out.push(`${KIT_TOOLS} is missing: reinstall the kit core`);
+  // Only the kit's own /post-op record is checked with kit-tools; a project's own workflow never uses it.
+  if (workflowOf(state.rules).kind === "kit" && !existsSync(KIT_TOOLS)) out.push(`${KIT_TOOLS} is missing: reinstall the kit core`);
   if (existsSync(`${path}.run.lock`)) out.push(`another run holds ${path}.run.lock (if none is running, rename the lock to ${path}.run.lock.stale-<date>)`);
   const v = spawnSync(claude, ["--version"], { encoding: "utf8" });
   if (v.status !== 0) out.push(`the claude CLI did not answer (${claude} --version)`);
