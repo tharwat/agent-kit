@@ -25,6 +25,8 @@ import { CHECKPOINT_KIND, readJson, summarize, triageGaps, updateFile, workflowO
 export const PHASES = Object.freeze(["operate", "post-op"]);
 export const RULES_FILE = ".claude/ticket-trains/run-rules.md";
 export const KIT_TOOLS = ".claude/scripts/kit-tools.mjs";
+// The unattended redesign decision (run-rules.md, "Redesign"): without it every redesign would end in a stop.
+export const REDESIGN_PANEL = ".claude/workflows/redesign-panel.js";
 const SESSION_TIMEOUT_MS = Number(process.env.TRAIN_RUN_SESSION_TIMEOUT_MS) || 4 * 60 * 60_000;
 const POST_OP_CONTINUES = 2;
 // A session that fails this way failed on its ticket (too long, too many turns): that ticket is blocked and the run
@@ -143,6 +145,7 @@ export function problems(train, { claude = process.env.TRAIN_RUN_CLAUDE || "clau
   const dirty = dirtyPaths();
   if (dirty.length) out.push(`the working tree is not clean (commit or stash first): ${dirty.slice(0, 5).join(", ")}${dirty.length > 5 ? ", …" : ""}`);
   if (!existsSync(RULES_FILE)) out.push(`${RULES_FILE} is missing: reinstall the ticket-trains pack`);
+  if (!existsSync(REDESIGN_PANEL)) out.push(`${REDESIGN_PANEL} is missing: reinstall the kit core`);
   // Only the kit's own /post-op record is checked with kit-tools; a project's own workflow never uses it.
   if (workflowOf(state.rules).kind === "kit" && !existsSync(KIT_TOOLS)) out.push(`${KIT_TOOLS} is missing: reinstall the kit core`);
   if (existsSync(`${path}.run.lock`)) out.push(`another run holds ${path}.run.lock (if none is running, rename the lock to ${path}.run.lock.stale-<date>)`);
@@ -404,6 +407,35 @@ export function postOpVerdict(workflow, key, { before, report }) {
   return { state: /^escalate/.test(rec.result) ? "escalate" : /^clean/.test(rec.result) ? "clean" : null, fingerprint: rec.fingerprint };
 }
 
+// What a session may set aside by itself: what the review vote decided, or a check this run can't make. Every other
+// kind ("by design", "out of scope", "already decided", "pre-existing", "parked", …) is the session overruling the
+// ticket, its contract or the vote, and a written rule alone didn't stop that. So the runner checks the records, not
+// the session: such a finding turns the ticket into a question for the owner, never into a commit.
+const SET_ASIDE_ALLOWED = /^- \[(vote: follow-up|vote: rejected|not run \(unattended\))\]/i;
+// In review-rounds.md "pre-existing" also names where a defect came from (the `Origins:` line), and the vote still
+// decides those, so it is not read there; in set-aside.md every kind but the three above is the session's own call.
+const OWN_CALL = /\b(by design|already decided|needs[- ]owner|owner call|out of scope|parked)\b/i;
+export function ownCalls(t) {
+  const read = (f) => { const p = join(ticketDir(t.key), f); return existsSync(p) ? readFileSync(p, "utf8").split("\n") : []; };
+  const calls = [
+    ...read("set-aside.md").filter((l) => /^- \[/.test(l) && !SET_ASIDE_ALLOWED.test(l)).map((l) => `set-aside.md: ${l.slice(2).trim()}`),
+    ...read("review-rounds.md").filter((l) => OWN_CALL.test(l)).map((l) => `review-rounds.md: ${l.trim()}`),
+  ];
+  // Once the owner has answered a question about a finding, it is decided: it doesn't stop the ticket again.
+  const asked = new Set(t.questions.filter((q) => q.answer != null).flatMap((q) => q.calls ?? []));
+  return [...new Set(calls)].filter((c) => !asked.has(c));
+}
+
+function ownCallsQuestion(t, calls) {
+  const shown = calls.slice(0, 12).join(" | ") + (calls.length > 12 ? ` | … ${calls.length - 12} more in .claude/state/${t.key}/` : "");
+  return { ...stopQuestion(t, {
+    question: `The run set aside ${calls.length} finding(s) on its own judgment instead of fixing them or stopping. Each one is yours to decide.`,
+    context: shown,
+    options: ["fix them in this ticket: say what each should do (+ nothing left over; − another run on this ticket)",
+      "accept them as written (+ ready for review sooner; − the run's judgment stands in for yours)"],
+    recommendation: "read each against the ticket's decisions, then answer per finding" }), calls };
+}
+
 async function runTicket(train, start, base, rulesText) {
   if (prepareBranch(train, start, base) === "skipped") return "failed";
   const workflow = workflowOf(readJson(statePath(train)).rules);
@@ -457,6 +489,12 @@ async function runTicket(train, start, base, rulesText) {
         context: `.claude/state/${t.key}/review-rounds.md`, options: ["apply the escalation's recommendation as written (+ keeps the work moving; − read it first)", "drop the ticket (+ no more spend; − the work waits on its branch)"],
         recommendation: "read the escalation, then answer it in your own words" });
       block(train, t, { reason: `question ${q.id}: post-op escalated`, question: q });
+      return "question";
+    }
+    const calls = ownCalls(t);
+    if (calls.length) {
+      const q = ownCallsQuestion(t, calls);
+      block(train, t, { reason: `question ${q.id}: ${calls.length} finding(s) set aside on the run's own judgment`, question: q });
       return "question";
     }
     const done = workflow.kind === "project" ? commitProject(train, t) : commitTicket(train, t, base, verdict.fingerprint);

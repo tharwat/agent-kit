@@ -18,7 +18,8 @@ file already exists, rename it to `<train>-report.<YYYY-MM-DD-HHMM>.md` first.
 
 - `node .claude/scripts/train-state.mjs summary .claude/state/trains/<train>.json`, and the same with each ticket key.
 - For each ticket the run touched (`review`, `blocked`, `in_progress`), from `.claude/state/<ticket>/`:
-  `set-aside.md`, `review-rounds.md`, `post-op.md`, `triage.md`, `outbox.md`, and any `stop-*.json`.
+  `set-aside.md`, `review-rounds.md`, `post-op.md`, `triage.md`, `outbox.md`, any `stop-*.json` and any
+  `redesign-*.json` (the redesign panel's results).
 - Its branch: `git log --oneline origin/<MAIN_BRANCH>..<branch>` and
   `git diff --stat origin/<MAIN_BRANCH>...<branch>`.
 
@@ -56,6 +57,7 @@ Answer with /ticket-train-triage <train>. The work waits in checkpoint <commit> 
 Branch <branch> · commit <short> · <files> files, +<a> −<d>
 Tests: <counts from the last run in the records>   Review rounds: <n>, ended <clean>
 Contract: <proved>/<total> rows proved   Not verified live: <verify_how>
+Redesigned by the panel: <n> — <choice>: <change> (redesign-<n>.json; amendment in triage.md) | none
 Would have posted: <outbox.md headings, or none>
 Review: /ticket-train-review <train> <ticket>
 

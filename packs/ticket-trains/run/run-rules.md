@@ -57,7 +57,8 @@ Stop the ticket when any of these happens:
 - an Owner-Kept Gate, or any action in the train's `forbidden` list;
 - a finding you would park as "an owner call", move to a follow-up ticket while it touches an owner decision, or call
   "by design" against a decision on the ticket;
-- `/post-op` ends `escalate`, or a redesign note waits for the owner (post-op round rule 10).
+- `/post-op` ends `escalate` for any reason other than a redesign;
+- the redesign panel (below) does not approve a redesign.
 
 To stop: write `.claude/state/<ticket>/stop.json`, then end the session. Don't keep working on a guess, and never
 continue on your own recommendation:
@@ -70,19 +71,41 @@ continue on your own recommendation:
 
 The runner keeps your work in a local checkpoint, puts the question to the owner, and moves to the next ticket.
 
-## Record everything you set aside
+## Redesign: a panel decides, not the owner
 
-The owner's review starts with what the run did **not** fix, so every such item is written down. Append one line to
-`.claude/state/<ticket>/set-aside.md` the moment you decide it, for each finding, check or requirement you:
-rejected, noted without a fix, sent to a follow-up, called by design, pre-existing or out of scope, parked, or didn't
-run.
+When a `/post-op` round returns `next.action: redesign` (post-op round rule 10), or your command would otherwise send
+a redesign to the owner before editing, don't write the redesign note to the owner. Run the panel: the Workflow tool
+with `scriptPath` `<repo root>/.claude/workflows/redesign-panel.js` and args `ticket`, `repo` (the repo root), `base`
+(`origin/<base>`), `part` (the round's `next.part`), `findings` (its `next.findings`), `sharedCauses` (its
+`shared_causes`, one line each), `contract` and `decisions` (the paths of `triage.md` and `ticket.md`), `plan` (the
+plan file's path) and `earlier` (one line per redesign already approved on this ticket). Save its result as
+`.claude/state/<ticket>/redesign-<n>.json`.
+
+- **`approved: true`:** fix the plan first, then rebuild. Append to `.claude/state/<ticket>/triage.md` an
+  `Amendment: redesign <n> (panel, <date>)` block with the panel's `change`, what it deletes, and that every contract
+  row stands (the contract itself never changes here). Then build it as post-op round rule 10 says for an approved
+  redesign, and continue `/post-op` with its next round, which reviews the rebuild like any change.
+- **`approved: false`, or the panel did not run:** stop. The options are the panel's views (each one's `change`,
+  `pro` and `con`), and the context is its `reason`.
+- **A part the panel already redesigned on this ticket comes back as a redesign:** stop. The panel's own change did
+  not hold.
+
+## Nothing is set aside on your own judgment
+
+The owner's review starts with what the run did **not** fix. Append one line to `.claude/state/<ticket>/set-aside.md`
+the moment it happens. Only three kinds are yours to write:
 
 ```
-- [<rejected | noted | follow-up | by design | pre-existing | out of scope | parked | not run (unattended)>] <the finding, one line> — <file:line> — why: <your reason>
+- [vote: follow-up] <the finding, one line> — <file:line> — why: the review vote sent it to the follow-up ticket (round <n>, <finding id>)
+- [vote: rejected] <the finding, one line> — <file:line> — why: the voters rejected it (round <n>, <finding id>)
+- [not run (unattended)] <the check> — <file:line> — why: <what it needs that this run can't have>
 ```
 
-A nit with no wrong behaviour is not listed. Everything else is, even when you are sure. The review rounds'
-dispositions still go in `review-rounds.md` as the commands say; this list is in addition.
+Never decide by yourself that a finding is by design, already decided, pre-existing, out of scope, noted or parked:
+fix it, or stop. If you set one aside anyway, write it with its true kind (`[by design]`, `[out of scope]`, …): the
+runner reads `set-aside.md` and `review-rounds.md`, refuses to commit the ticket, and puts every such line to the
+owner as a question. One left unwritten is the worst outcome of all. A nit with no wrong behaviour is not listed. The
+review rounds' dispositions still go in `review-rounds.md` as the commands say.
 
 ## Report
 
