@@ -1,6 +1,6 @@
 {
   "name": "ticket-trains",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Plan a batch of independent tickets, run them unattended in fresh sandboxed sessions (nothing live, nothing merged), and review each on return.",
   "kind": "workflow",
   "requires": [

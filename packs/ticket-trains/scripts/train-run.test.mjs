@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { branchName, nextTicket, sessionSettings, slug } from "./train-run.mjs";
+import { branchName, nextTicket, sessionSettings, slug, withOwner } from "./train-run.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const KIT = join(HERE, "..", "..", "..");
@@ -40,7 +40,19 @@ const out = (ok, text) => { console.log(JSON.stringify({ type: "system", subtype
   console.log(JSON.stringify({ type: "result", subtype: ok ? "success" : "error_during_execution", is_error: !ok, result: text,
     session_id: "sess-1", usage: { input_tokens: 10, output_tokens: 5 }, total_cost_usd: 0.01 })); };
 fs.mkdirSync(dir, { recursive: true });
-if (action === "edit") {
+let msg = "done";
+if (action === "project-clean") { msg = "POST-OP REPORT\\n[clean]:  ✅ All gates clean — READY TO SHIP."; }
+else if (action === "project-incomplete") { msg = "POST-OP REPORT\\n[issues]: ⚠️ 2 unresolved — post-op is INCOMPLETE"; }
+else if (action === "edit-new") {
+  fs.appendFileSync("app.js", "// change for " + ticket + "\\n");
+  fs.writeFileSync("brand-new.js", "// new\\n");
+} else if (action === "fetch-origin") {
+  // What a project's own coverage script does: fetch origin itself, then read origin/main.
+  cp.execFileSync("git", ["fetch", "-q", "origin", "main"]);
+  fs.writeFileSync(dir + "/fetched.txt", cp.execFileSync("git", ["remote", "get-url", "origin"], { encoding: "utf8" }).trim() + "\\n"
+    + cp.execFileSync("git", ["rev-parse", "origin/main"], { encoding: "utf8" }).trim() + "\\n");
+  fs.appendFileSync("app.js", "// change for " + ticket + "\\n");
+} else if (action === "edit") {
   fs.appendFileSync("app.js", "// change for " + ticket + "\\n");
   fs.writeFileSync("new-" + ticket + ".test.js", "test\\n");
   cp.execFileSync("git", ["add", "-N", "new-" + ticket + ".test.js"]);
@@ -77,7 +89,7 @@ if (action === "edit") {
   // post-op ended its session with no end state
 } else if (action === "fail") { out(false, "usage limit reached"); process.exit(1); }
 else if (action === "report") { fs.mkdirSync(".claude/state/trains", { recursive: true }); fs.writeFileSync(".claude/state/trains/night-report.md", "# Return report\\n"); }
-out(true, "done");
+out(true, msg);
 `;
 
 const vector = { input: "x", expected: "y", rejects: "z", source: "codex 2026-01-01" };
@@ -90,7 +102,7 @@ const ticket = (key, extra = {}) => ({
   questions: [], decisions: [], open_findings: [], code_review: null, blocked_work: null, ...extra,
 });
 
-function repo({ tickets = [ticket("ABC-1")], plan = {} } = {}) {
+function repo({ tickets = [ticket("ABC-1")], plan = {}, workflow } = {}) {
   const root = mkdtempSync(join(tmpdir(), "train-run-"));
   const origin = join(root, "origin.git"), work = join(root, "work");
   git(root, "init", "-q", "--bare", "-b", "main", origin);
@@ -111,13 +123,13 @@ function repo({ tickets = [ticket("ABC-1")], plan = {} } = {}) {
     name: "night", revision: 0, created: "2026-01-01", procedure: ".claude/commands/ticket-train-run.md",
     triage_required: true, triaged: "2026-01-01", halt: null, planning: { started: "2026-01-01T08:00:00Z", ended: "2026-01-01T08:30:00Z" }, runs: [],
     rules: { sequential: true, base_branch: "main", branch_prefix: "feature/", test_commands: ".: npm test", adversarial: "none",
-      forbidden: ["any G1-G7 action"], pre_authorized: [] },
+      forbidden: ["any G1-G7 action"], pre_authorized: [], ...(workflow ? { workflow } : {}) },
     queue: tickets, candidates: [], unqueued_work: [], excluded: [],
   }, null, 2));
   const fake = join(root, "fake-claude.cjs");
   writeFileSync(fake, FAKE); chmodSync(fake, 0o755);
   writeFileSync(join(root, "plan.json"), JSON.stringify({ "/ticket-train-report": "report", ...plan }));
-  return { root, work, fake, calls: join(root, "calls.jsonl"), planFile: join(root, "plan.json") };
+  return { root, origin, work, fake, calls: join(root, "calls.jsonl"), planFile: join(root, "plan.json") };
 }
 
 function runner(r, ...args) {
@@ -145,6 +157,9 @@ test("sessions are sandboxed: localhost only, no secrets, no git history moves, 
   for (const d of ["WebFetch", "WebSearch", "Read(**/.env)", "Bash(git push *)", "Bash(git commit *)", "Bash(git reset *)"]) assert.ok(s.permissions.deny.includes(d), d);
   assert.equal(s.sandbox.excludedCommands, undefined, "nothing runs outside the sandbox");
   assert.ok(!s.permissions.allow.some((a) => /codex|Bash\(/i.test(a)), "no command is allowed past the sandbox");
+  // Found by the first real-project trial: without a plain Bash allow, dontAsk refused every heredoc holding a brace (stop.json,
+  // the return report). Bash stays inside the sandbox because unsandboxed commands are off.
+  assert.ok(s.permissions.allow.includes("Bash"), "sandboxed shell commands are allowed, or dontAsk refuses some of them");
 });
 
 test("the next ticket is an interrupted one, then the first ready pending one", () => {
@@ -152,6 +167,14 @@ test("the next ticket is an interrupted one, then the first ready pending one", 
   assert.equal(nextTicket({ queue: q }).key, "ABC-3");
   assert.equal(nextTicket({ queue: [...q, ticket("ABC-4", { state: "in_progress" })] }).key, "ABC-4");
   assert.equal(nextTicket({ queue: [ticket("ABC-1", { state: "review" })] }), null);
+});
+
+test("a safety ticket never runs unattended: it waits for a session with the owner", () => {
+  const q = [ticket("ABC-1", { safety: "who gets contacted: minors" }), ticket("ABC-2", { safety: null }), ticket("ABC-3")];
+  assert.equal(nextTicket({ queue: q }).key, "ABC-3");
+  assert.deepEqual(withOwner({ queue: q }).map((t) => t.key), ["ABC-1", "ABC-2"]);
+  assert.equal(nextTicket({ queue: q.slice(0, 2) }), null, "an unrecorded safety mark doesn't run either");
+  assert.equal(nextTicket({ queue: [ticket("ABC-4", { state: "in_progress", safety: "money" })] }), null, "nor is one resumed");
 });
 
 // ------------------------------------------------------------ the run
@@ -327,6 +350,31 @@ test("a session that fails on its ticket (max turns) blocks that ticket and the 
   assert.equal(b.state, "review");
 });
 
+test("a run skips a safety ticket, says it waits for the owner, and check reports it", () => {
+  const r = repo({ tickets: [ticket("ABC-1", { safety: "who gets contacted: minors" }), ticket("ABC-2")], plan: { "/operate ABC-2": "edit", "/post-op ABC-2": "clean" } });
+  const c = JSON.parse(runner(r, "check", "night").stdout);
+  assert.equal(c.first, "ABC-2");
+  assert.deepEqual(c.with_owner, ["ABC-1"]);
+  const out = runner(r, "run", "night");
+  assert.equal(out.status, 0, out.stdout + out.stderr);
+  const [a, b] = state(r).queue;
+  assert.equal(a.state, "pending", "never started");
+  assert.equal(a.run ?? null, null);
+  assert.equal(b.state, "review");
+  assert.match(out.stdout + out.stderr, /safety tickets wait for a session with you: ABC-1 \(who gets contacted: minors\)/);
+});
+
+test("a script that fetches origin inside a session gets the runner's fetched origin/main from a local copy", () => {
+  const r = repo({ plan: { "/operate ABC-1": "fetch-origin", "/post-op ABC-1": "clean" } });
+  const out = runner(r, "run", "night");
+  assert.equal(out.status, 0, out.stdout + out.stderr);
+  const [url, rev] = readFileSync(join(r.work, ".claude/state/ABC-1/fetched.txt"), "utf8").trim().split("\n");
+  assert.match(url, /train-run-origin\.git$/, "origin is rewritten to the local copy inside the session");
+  assert.equal(rev, git(r.work, "rev-parse", "origin/main"));
+  assert.equal(git(r.work, "remote", "get-url", "origin"), r.origin, "outside the session origin is unchanged");
+  assert.equal(state(r).queue[0].state, "review");
+});
+
 test("a kept branch that moved blocks only its ticket", () => {
   const r = repo({ tickets: [ticket("ABC-1"), ticket("ABC-2")], plan: { "/operate ABC-1": "stop", "/operate ABC-2": "stop" } });
   runner(r, "run", "night");
@@ -366,4 +414,52 @@ test("SIGTERM to the runner stops the session, keeps the work and releases the l
   assert.equal(b.state, "pending", "no further ticket started");
   assert.ok(existsSync(join(r.work, ".claude/state/trains/night.json.run.lock.released")));
   assert.ok(!calls(r).some((c) => c.prompt.startsWith("/ticket-train-report")), "no report after a stop");
+});
+
+// ------------------------------------------------------------ a project's own workflow
+
+const PROJECT = { kind: "project", post_op_clean: "READY TO SHIP", post_op_incomplete: "post-op is INCOMPLETE" };
+const ownTicket = (key) => ticket(key, { contract: [], threat_model: null });
+
+test("a project's own post-op: READY TO SHIP in its report ends the ticket in review, new files included", () => {
+  const r = repo({ tickets: [ownTicket("ABC-1")], workflow: PROJECT, plan: { "/operate": "edit-new", "/post-op": "project-clean" } });
+  const out = runner(r, "run", "night");
+  assert.equal(out.status, 0, out.stdout + out.stderr);
+  const t = state(r).queue[0];
+  assert.equal(t.state, "review");
+  assert.match(git(r.work, "show", "--stat", "--format=", t.run.commit), /brand-new\.js/);
+  assert.equal(git(r.work, "status", "--porcelain"), "");
+});
+
+test("a project's own post-op: an INCOMPLETE report blocks the ticket, even if it also says READY TO SHIP elsewhere", () => {
+  const r = repo({ tickets: [ownTicket("ABC-1")], workflow: PROJECT, plan: { "/operate": "edit", "/post-op": "project-incomplete" } });
+  runner(r, "run", "night");
+  const t = state(r).queue[0];
+  assert.equal(t.state, "blocked");
+  assert.match(t.reason, /^post-op incomplete/);
+});
+
+test("a project's own post-op with no verdict is continued in the same session, then blocked", () => {
+  const r = repo({ tickets: [ownTicket("ABC-1")], workflow: PROJECT, plan: { "/operate": "edit", "/post-op": "noop", "Continue /post-op": "noop" } });
+  runner(r, "run", "night");
+  assert.match(state(r).queue[0].reason, /post-op did not finish/);
+  assert.equal(calls(r).filter((c) => c.prompt.startsWith("Continue /post-op")).length, 2);
+});
+
+test("the kit workflow still needs a full contract; a project's own workflow needs only the triage record", () => {
+  const r = repo({ tickets: [ownTicket("ABC-1")], plan: {} });
+  const c = runner(r, "check", "night");
+  assert.equal(c.status, 1);
+  assert.match(JSON.parse(c.stdout).problems.join("\n"), /no ticket is ready/);
+});
+
+test("a project's own workflow doesn't need the kit's helper; the kit workflow does", () => {
+  const r = repo({ tickets: [ownTicket("ABC-1")], workflow: PROJECT });
+  spawnSync("git", ["mv", ".claude/scripts/kit-tools.mjs", ".claude/scripts/kit-tools.mjs.pre-agent-kit"], { cwd: r.work });
+  git(r.work, "commit", "-q", "-m", "no kit helper");
+  assert.equal(runner(r, "check", "night").status, 0);
+  const k = repo();
+  spawnSync("git", ["mv", ".claude/scripts/kit-tools.mjs", ".claude/scripts/kit-tools.mjs.pre-agent-kit"], { cwd: k.work });
+  git(k.work, "commit", "-q", "-m", "no kit helper");
+  assert.match(JSON.parse(runner(k, "check", "night").stdout).problems.join("\n"), /kit-tools\.mjs is missing/);
 });

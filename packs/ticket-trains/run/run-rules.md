@@ -16,18 +16,39 @@ before that review.
 - Open or source a `.env` or other secret file. Tests run on the values they set for themselves.
 - Send code to an outside review engine. Codex can't run here: a review step that would use it records the engine as
   unavailable (the commands' own skipped-row wording) and lists it in `set-aside.md` as `not run (unattended)`.
-- Commit, push, switch branches, rebase, reset or merge. The runner commits a finished ticket; your work stays
-  uncommitted on the branch you start on. `git add -N` a new file so the fingerprint sees it.
+- Commit, push, switch branches, rebase, reset, merge or fetch. The runner commits a finished ticket; your work stays
+  uncommitted on the branch you start on. `git add -N` a new file so the fingerprint sees it. The runner fetched
+  `origin` before this session: where a command says to fetch, skip that step and use `origin/<base>` as it is. A
+  script that fetches `origin` itself still works: in this session `origin` points at the runner's local copy of
+  `origin/<base>`, so it gets the same commits with no network.
+- Write anywhere outside the repo, memory included. Lessons a command would save to memory go to
+  `.claude/state/<ticket>/lessons.md`.
 - Change the train's state file. The runner owns it.
+
+## Writing under `.claude/`
+
+Claude Code refuses the Write and Edit tools anywhere under `.claude/` in an unattended session. Every file a command
+or these rules put under `.claude/state/` (records, notes, `set-aside.md`, `outbox.md`, `stop.json`) is written with
+a shell command instead: `cat > <file> <<'EOF'` to create or replace it, `cat >> <file> <<'EOF'` to append. This is
+the intended route, not a workaround. Nothing else under `.claude/` is written at all.
 
 ## Ticket ops while unattended
 
 There is no tracker access in this session.
-- **get:** read `.claude/state/<ticket>/ticket.md` (the ticket as fetched at triage, with its comments) and
-  `.claude/state/<ticket>/triage.md`.
+- **get:** read `.claude/state/<ticket>/ticket.md` (the ticket as fetched at triage, with its comments), then
+  `.claude/state/<ticket>/outbox.md` (what this run's earlier sessions would have posted: a contract triage posted
+  there is the ticket's contract), then `.claude/state/<ticket>/triage.md` if it exists.
 - **comment, create, label, close:** append what you would have written to `.claude/state/<ticket>/outbox.md`, under
   a heading naming the op (and the target ticket for `create`). The owner posts what's still true after review.
 - **Notify:** skip it.
+
+## Tests
+
+Before your first change in `/operate`, run the project's test commands once on the untouched branch and save the
+failing tests' names to `.claude/state/<ticket>/baseline-failures.txt` (create it empty when none fail). Tests that
+fail there fail for reasons outside this ticket (no network, no live settings). The gate in every later command is
+**no new failures** against that file; never call a baseline failure fixed or new. List the baseline in
+`set-aside.md` once, as `not run (unattended)`.
 
 ## Stop: a stop is a stop
 

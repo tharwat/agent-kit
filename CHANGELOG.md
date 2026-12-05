@@ -4,6 +4,38 @@
 Each entry says what changed and what an upgrade will touch. The installer prints the entries newer than a project's
 installed version before an upgrade.
 
+## 1.14.1 — 2026-12-04
+
+**Unattended runs on a project's own workflow.** The runner can drive a project's own `/triage`, `/operate` and
+`/post-op` (not only the kit's): `rules.workflow` `{ "kind": "project", "post_op_clean", "post_op_incomplete" }`
+names the two patterns that mark that project's post-op report clean or not. Such a train keeps its contract in the
+project's own records. The run rules add: a test baseline before the first change (the gate is no new failures), no
+fetch inside a session, lessons to the ticket's state folder instead of memory, and a contract posted to the outbox
+counts as the ticket's.
+
+**Safety tickets never run unattended.** The runner takes only tickets whose `safety` is `none`. A ticket that
+touches who gets contacted, minors, crisis, money, PII or access stays `pending`; `check`, the end of the run and the
+return report list it as waiting for a session with the owner. Why: in the trial below, the run repeated a serious
+safety defect from earlier replays and left it off its set-aside list, because the ticket made it look already
+decided. The owner's own run had made the same call, and only a later review round put it to the owner.
+
+**Fixed, found by a trial run on a copy of a real project:**
+- An unattended session can't use Write or Edit anywhere under `.claude/`, so the run rules now write the ticket's
+  records under `.claude/state/` with a shell command.
+- Sessions allow sandboxed shell commands outright. Before, `dontAsk` refused any command Claude Code wouldn't
+  approve on its own, such as a heredoc holding a brace, so a session could not write its `stop.json` and the report
+  session could not save the report. The sandbox and the deny list still bind every command: no writes outside the
+  repo, no network but localhost, no settings files, no secret files, no `git push`, `commit` or `fetch`.
+- `train-run.mjs check` asks for `kit-tools.mjs` only when the train uses the kit's own workflow.
+- A project script that fetches `origin` itself (a coverage hash, say) failed in a session, because the network is
+  closed. Inside a session, `origin` now points at a local copy of the `origin/<base>` the runner fetched at the
+  start of the run (`.git/train-run-origin.git`, sharing the repo's objects). The script gets the same commits with
+  no network, and a push could only reach that local copy. Checked with a real project's coverage script in a real
+  sandboxed session: blocked before, the right hash after.
+
+**Upgrade touches:** with the ticket-trains pack (2.1.0), `.claude/scripts/train-state.mjs`,
+`.claude/scripts/train-run.mjs`, `.claude/ticket-trains/run-rules.md` and `/ticket-train-create`.
+
 ## 1.14.0 — 2026-12-04
 
 **Unattended runs: plan, walk away, review on return.** Replays of real tickets showed that code written with nobody

@@ -20,7 +20,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CHECKPOINT_KIND, readJson, summarize, triageGaps, updateFile } from "./train-state.mjs";
+import { CHECKPOINT_KIND, readJson, summarize, triageGaps, updateFile, workflowOf } from "./train-state.mjs";
 
 export const PHASES = Object.freeze(["operate", "post-op"]);
 export const RULES_FILE = ".claude/ticket-trains/run-rules.md";
@@ -35,6 +35,7 @@ const TICKET_FAILURES = ["error_max_turns"];
 class Stop extends Error {}
 let stopRequested = false;
 let currentChild = null;
+let sessionGitEnv = {};
 
 // ---------------------------------------------------------------- small helpers
 
@@ -48,6 +49,21 @@ export function git(args, { allowFail = false } = {}) {
   const p = spawnSync("git", args, { encoding: "utf8" });
   if (p.status !== 0 && !allowFail) throw new Stop(`git ${args.join(" ")} failed: ${(p.stderr || p.stdout).trim().split("\n").pop()}`);
   return { ok: p.status === 0, out: (p.stdout ?? "").trim(), err: (p.stderr ?? "").trim() };
+}
+
+// A session has no network, but a project's own scripts may run `git fetch origin <base>` themselves (a coverage
+// hash, say). So inside a session, origin's URL is rewritten to a local bare copy of the origin/<base> the runner just
+// fetched: that fetch works offline and gets the same commits, and a push could only ever reach the local copy. The
+// copy lives in the git directory, borrows its objects (alternates), and is refreshed at the start of every run.
+export function localOrigin(base) {
+  const common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"]).out;
+  const mirror = join(common, "train-run-origin.git");
+  if (!existsSync(mirror)) git(["init", "-q", "--bare", mirror]);
+  writeFileSync(join(mirror, "objects", "info", "alternates"), `${join(common, "objects")}\n`);
+  git(["--git-dir", mirror, "fetch", "-q", common, `+refs/remotes/origin/${base}:refs/heads/${base}`]);
+  const url = git(["remote", "get-url", "origin"]).out;
+  const n = Number(process.env.GIT_CONFIG_COUNT) || 0;
+  return { GIT_CONFIG_COUNT: String(n + 1), [`GIT_CONFIG_KEY_${n}`]: `url.${mirror}.insteadOf`, [`GIT_CONFIG_VALUE_${n}`]: url };
 }
 
 export function slug(title) {
@@ -84,11 +100,24 @@ function update(train, target, patch) {
 const ticketOf = (train, key) => readJson(statePath(train)).queue.find((t) => t.key === key);
 
 // The next ticket the run takes: an interrupted one first, then the first ready `pending` one in queue order.
+// Only a ticket whose safety is "none" runs unattended. A ticket that touches who gets contacted, minors, crisis,
+// money, PII or access waits for a session with the owner: a trial run showed an unattended run can treat a serious
+// safety defect as "already decided" and leave it off the set-aside list, so a review on return would not meet it.
+export function runsUnattended(t) { return t.safety === "none"; }
+
+export function withOwner(state) {
+  return state.queue.filter((t) => ["pending", "in_progress"].includes(t.state) && !runsUnattended(t));
+}
+
 export function nextTicket(state) {
-  const interrupted = state.queue.find((t) => t.state === "in_progress");
+  const interrupted = state.queue.find((t) => t.state === "in_progress" && runsUnattended(t));
   if (interrupted) return interrupted;
-  return state.queue.find((t) => t.state === "pending" && !triageGaps(t).length
+  return state.queue.find((t) => t.state === "pending" && runsUnattended(t) && !triageGaps(t, state.rules).length
     && !t.questions.some((q) => q.blocking && q.answer == null)) ?? null;
+}
+
+function ownerList(state) {
+  return withOwner(state).map((t) => `${t.key} (${t.safety ?? "safety not recorded"})`).join(", ");
 }
 
 // ---------------------------------------------------------------- readiness (check and run share it)
@@ -105,13 +134,17 @@ export function problems(train, { claude = process.env.TRAIN_RUN_CLAUDE || "clau
   if (state.triage_required && state.triaged == null) out.push(`train ${train} isn't triaged: run /ticket-train-triage ${train} first`);
   if (state.halt != null) out.push(`train ${train} is halted: ${state.halt}`);
   if (!text(state.rules.branch_prefix)) out.push(`rules.branch_prefix is missing (a train made before kit 1.14.0): add it with node .claude/scripts/train-state.mjs update ${path} train <revision> '{"rules": {...the current rules, "branch_prefix": "<BRANCH_PREFIX>"}}'`);
-  if (!nextTicket(state)) out.push("no ticket is ready to run (none pending without gaps or open blocking questions)");
+  if (!nextTicket(state)) {
+    const owner = withOwner(state).length ? `; safety tickets wait for a session with you: ${ownerList(state)}` : "";
+    out.push(`no ticket is ready to run (none pending with safety "none", without gaps or open blocking questions)${owner}`);
+  }
   for (const t of state.queue) if (t.state === "in_progress" && t.run == null) out.push(`${t.key} is in_progress from the in-session run of kit 1.13 or older: check its branch, then block it and re-triage it (node .claude/scripts/train-state.mjs update ${path} ${t.key} <revision> '{"state": "blocked", "reason": "left by the old run"}')`);
   if (git(["check-ignore", "-q", path], { allowFail: true }).ok === false) out.push(".claude/state/ is not gitignored: the run's own records would dirty the tree");
   const dirty = dirtyPaths();
   if (dirty.length) out.push(`the working tree is not clean (commit or stash first): ${dirty.slice(0, 5).join(", ")}${dirty.length > 5 ? ", …" : ""}`);
   if (!existsSync(RULES_FILE)) out.push(`${RULES_FILE} is missing: reinstall the ticket-trains pack`);
-  if (!existsSync(KIT_TOOLS)) out.push(`${KIT_TOOLS} is missing: reinstall the kit core`);
+  // Only the kit's own /post-op record is checked with kit-tools; a project's own workflow never uses it.
+  if (workflowOf(state.rules).kind === "kit" && !existsSync(KIT_TOOLS)) out.push(`${KIT_TOOLS} is missing: reinstall the kit core`);
   if (existsSync(`${path}.run.lock`)) out.push(`another run holds ${path}.run.lock (if none is running, rename the lock to ${path}.run.lock.stale-<date>)`);
   const v = spawnSync(claude, ["--version"], { encoding: "utf8" });
   if (v.status !== 0) out.push(`the claude CLI did not answer (${claude} --version)`);
@@ -140,7 +173,10 @@ export function sessionSettings() {
       network: { allowedDomains: ["localhost", "127.0.0.1"], allowLocalBinding: true },
     },
     permissions: {
-      allow: ["Read", "Edit", "Write", "Glob", "Grep", "Agent", "Task", "TodoWrite", "Skill", "Workflow"],
+      // "Bash" is allowed outright: every command still runs inside the sandbox above (allowUnsandboxedCommands is
+      // false), and the deny list still wins. Without it, dontAsk refuses any command Claude Code won't approve on its
+      // own, such as a heredoc whose text holds a brace, so a session could not write its stop.json or the report.
+      allow: ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "Agent", "Task", "TodoWrite", "Skill", "Workflow"],
       deny: ["WebFetch", "WebSearch", "Read(**/.env)", "Read(**/.env.*)", "Read(**/*.pem)", "Read(**/*.key)",
         "Bash(git push *)", "Bash(git commit *)", "Bash(git checkout *)", "Bash(git switch *)", "Bash(git rebase *)",
         "Bash(git merge *)", "Bash(git reset *)", "Bash(git pull *)", "Bash(git fetch *)", "Bash(gh *)"],
@@ -199,7 +235,7 @@ export async function runSession({ train, key, phase, prompt, system, resume, cl
   let timedOut = false, code, signal;
   try {
     ({ code, signal } = await new Promise((resolve) => {
-      const child = spawn(claude, args, { stdio: ["ignore", fd, fd] });
+      const child = spawn(claude, args, { stdio: ["ignore", fd, fd], env: { ...process.env, ...sessionGitEnv } });
       currentChild = child;
       const timer = setTimeout(() => { timedOut = true; child.kill("SIGTERM"); }, SESSION_TIMEOUT_MS);
       child.on("error", () => { clearTimeout(timer); resolve({ code: 127, signal: null }); });
@@ -334,26 +370,54 @@ function commitTicket(train, t, base, fingerprint) {
     if (cov.status !== 0) return { error: `the tree is not the one post-op reviewed (${last(cov)})` };
     git(["add", "-u"]);
   }
+  return finishCommit(train, t);
+}
+
+function finishCommit(train, t) {
   const msg = `${t.key}: ${t.title}\n\nUnattended run of train ${train}. /post-op ended clean on this tree.\nNot yet reviewed by the owner: /ticket-train-review ${train} ${t.key}`;
   const c = git(["commit", "-q", "-m", msg], { allowFail: true });
   if (!c.ok) throw new Stop(`${t.key}: the commit failed (${c.err.split("\n").pop()}); the work is uncommitted on ${t.branch}`);
   return { commit: git(["rev-parse", "HEAD"]).out };
 }
 
+// A project's own post-op checks its own coverage before it reports clean, and nothing runs between its session and
+// this commit. Every change goes in, new files included.
+function commitProject(train, t) {
+  const changed = dirtyPaths();
+  if (!changed.length) return { error: "post-op reported clean but the ticket changed nothing" };
+  git(["add", "--", ...changed]);
+  return finishCommit(train, t);
+}
+
 // Returns "review", "question" or "failed" (a block that isn't a question). Throws Stop to end the whole run.
-async function runTicket(train, start, base, rules) {
+// /post-op's verdict: `clean`, `escalate` (kit), `incomplete` (a project's own post-op said so), or null (no verdict).
+// The kit's post-op writes .claude/state/<ticket>/post-op.md; a project's own post-op is read from its final report.
+export function postOpVerdict(workflow, key, { before, report }) {
+  if (workflow.kind === "project") {
+    const text = String(report ?? "");
+    if (new RegExp(workflow.post_op_incomplete).test(text)) return { state: "incomplete" };
+    if (new RegExp(workflow.post_op_clean).test(text)) return { state: "clean" };
+    return { state: null };
+  }
+  const rec = postOpRecord(key);
+  if (!(rec.mtime > before) || !rec.result) return { state: null };
+  return { state: /^escalate/.test(rec.result) ? "escalate" : /^clean/.test(rec.result) ? "clean" : null, fingerprint: rec.fingerprint };
+}
+
+async function runTicket(train, start, base, rulesText) {
   if (prepareBranch(train, start, base) === "skipped") return "failed";
+  const workflow = workflowOf(readJson(statePath(train)).rules);
   let t = ticketOf(train, start.key);
   let phase = t.run.phase;
   while (phase !== "finished") {
-    const system = `${rules}\n\n${ticketContext(train, t)}`;
+    const system = `${rulesText}\n\n${ticketContext(train, t)}`;
     const before = phase === "post-op" ? postOpRecord(t.key).mtime : 0;
     let s = await runSession({ train, key: t.key, phase, prompt: `/${phase} ${t.key}`, system });
     let sessions = [...t.run.sessions, s.record];
     update(train, t.key, { run: { ...t.run, sessions } });
     // post-op may end its session before an end state; the same session continues, at most twice.
     for (let i = 0; phase === "post-op" && s.kind === "ok" && !existsSync(join(ticketDir(t.key), "stop.json"))
-      && !(postOpRecord(t.key).mtime > before && postOpRecord(t.key).result) && i < POST_OP_CONTINUES; i++) {
+      && !postOpVerdict(workflow, t.key, { before, report: s.message }).state && i < POST_OP_CONTINUES; i++) {
       s = await runSession({ train, key: t.key, phase, prompt: `Continue /post-op ${t.key} to its end state (clean or escalate), under the same rules.`, system, resume: s.sessionId });
       sessions = [...sessions, s.record];
       update(train, t.key, { run: { ...ticketOf(train, t.key).run, sessions } });
@@ -379,19 +443,23 @@ async function runTicket(train, start, base, rules) {
       update(train, t.key, { run: { ...t.run, phase: "post-op" } });
       t = ticketOf(train, t.key); phase = "post-op"; continue;
     }
-    const rec = postOpRecord(t.key);
-    if (!(rec.mtime > before) || !rec.result) {
+    const verdict = postOpVerdict(workflow, t.key, { before, report: s.message });
+    if (!verdict.state) {
       block(train, t, { reason: "post-op did not finish: no end state after its sessions" });
       return "failed";
     }
-    if (/^escalate/.test(rec.result)) {
+    if (verdict.state === "incomplete") {
+      block(train, t, { reason: "post-op incomplete: its report lists unresolved items (see the post-op session log)" });
+      return "failed";
+    }
+    if (verdict.state === "escalate") {
       const q = stopQuestion(t, { question: `/post-op ended escalate on ${t.key} without a stop file. Its escalation is in .claude/state/${t.key}/review-rounds.md. How should it continue?`,
         context: `.claude/state/${t.key}/review-rounds.md`, options: ["apply the escalation's recommendation as written (+ keeps the work moving; − read it first)", "drop the ticket (+ no more spend; − the work waits on its branch)"],
         recommendation: "read the escalation, then answer it in your own words" });
       block(train, t, { reason: `question ${q.id}: post-op escalated`, question: q });
       return "question";
     }
-    const done = commitTicket(train, t, base, rec.fingerprint);
+    const done = workflow.kind === "project" ? commitProject(train, t) : commitTicket(train, t, base, verdict.fingerprint);
     if (done.error) { block(train, t, { reason: `not committed: ${done.error}` }); return "failed"; }
     update(train, t.key, { state: "review", result: `ready for review on ${t.branch}`, run: { ...t.run, phase: "finished", commit: done.commit } });
     phase = "finished";
@@ -428,6 +496,7 @@ export async function run(train, log = (m) => process.stdout.write(`${m}\n`)) {
     runIndex = (state.runs ?? []).length;
     update(train, "train", { runs: [...(state.runs ?? []), { started: now(), ended: null, outcome: null }] });
     git(["fetch", "-q", "origin", base]);
+    sessionGitEnv = localOrigin(base);
     const rules = readFileSync(RULES_FILE, "utf8");
     let failedInRow = 0;
     for (let t = nextTicket(readJson(path)); t && !stopRequested; t = nextTicket(readJson(path))) {
@@ -455,6 +524,8 @@ export async function run(train, log = (m) => process.stdout.write(`${m}\n`)) {
   const rep = await runSession({ train, key: "train", phase: "report", prompt: `/ticket-train-report ${train}`, system: readFileSync(RULES_FILE, "utf8") });
   log(`Run of ${train} ended: ${outcome}. Ready for review ${tally.review} · stopped with a question ${tally.question} · blocked ${tally.failed}.`);
   log(rep.kind !== "ok" ? `The report session failed (${rep.message}); run /ticket-train-report ${train} when you're back.` : `Return report: .claude/state/trains/${train}-report.md`);
+  const owner = withOwner(readJson(path));
+  if (owner.length) log(`Not run, safety tickets wait for a session with you: ${ownerList(readJson(path))}`);
   log(`Next: /ticket-train-review ${train}`);
   return outcome === "finished" ? 0 : 3;
 }
@@ -470,8 +541,9 @@ export async function main(argv) {
   if (command === "check") {
     let issues;
     try { issues = problems(train); } catch (e) { issues = [e.message]; }
-    const next = issues.length ? null : nextTicket(readJson(statePath(train)));
-    process.stdout.write(`${JSON.stringify({ train, ready: issues.length === 0, problems: issues, first: next?.key ?? null,
+    let next = null, owner = [];
+    try { const st = readJson(statePath(train)); owner = withOwner(st).map((t) => t.key); if (!issues.length) next = nextTicket(st); } catch { /* reported in problems */ }
+    process.stdout.write(`${JSON.stringify({ train, ready: issues.length === 0, problems: issues, first: next?.key ?? null, with_owner: owner,
       start: `node .claude/scripts/train-run.mjs run ${train}` })}\n`);
     return issues.length ? 1 : 0;
   }
