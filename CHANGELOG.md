@@ -4,6 +4,31 @@
 Each entry says what changed and what an upgrade will touch. The installer prints the entries newer than a project's
 installed version before an upgrade.
 
+## 1.15.0 — 2026-12-05
+
+**A redesign during an unattended run is decided by a panel, not a stop.** Before, every redesign `/post-op` called
+for stopped the ticket and waited for the owner. Now the run rules send it to a new workflow,
+`.claude/workflows/redesign-panel.js`. Three panelists with no author context each judge, separately, whether the
+part needs a redesign and what it is. A fourth agent checks whether their three proposals are one change. Code, not an
+agent, applies the rule: approved only when all three say a redesign is needed, choose the same kind of change, keep
+every contract row, and none finds it touches the ticket's scope, an owner decision or an Owner-Kept Gate. Approved:
+the session amends the plan first (an `Amendment` block in the ticket's `triage.md`), rebuilds the part, and the
+next review round reviews it like any change. Anything else, or a second redesign of a part the panel already
+redesigned, stops the ticket with the three views as the owner's options. `train-run.mjs check` refuses a run when
+the panel isn't installed.
+
+**Nothing is set aside on the session's own judgment, and the runner checks it.** A session may set aside only what
+the review vote decided (`vote: follow-up`, `vote: rejected`) or a check the run can't make (`not run
+(unattended)`). Every other kind in `set-aside.md`, and "by design", "already decided", "needs owner", "owner call",
+"out of scope" or "parked" in `review-rounds.md`, means the session overruled the ticket, its contract or the vote.
+Written rules alone did not stop that in any test run. The runner now reads those records after `/post-op` ends
+clean: if any such line is there, it doesn't commit the ticket. It keeps the work in a checkpoint and asks the owner,
+listing every line. Once answered, the same lines don't stop the ticket again.
+
+**Upgrade touches:** core (1.15.0): `.claude/workflows/redesign-panel.js` (new), `.claude/scripts/redesign-panel.test.mjs`
+(new), `.claude/commands/post-op.md` (one line). With the ticket-trains pack (2.2.0): `.claude/scripts/train-run.mjs`,
+`.claude/ticket-trains/run-rules.md`, `/ticket-train-run`, `/ticket-train-report`.
+
 ## 1.14.1 — 2026-12-04
 
 **Unattended runs on a project's own workflow.** The runner can drive a project's own `/triage`, `/operate` and

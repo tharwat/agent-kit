@@ -56,7 +56,17 @@ else if (action === "edit-new") {
   fs.appendFileSync("app.js", "// change for " + ticket + "\\n");
   fs.writeFileSync("new-" + ticket + ".test.js", "test\\n");
   cp.execFileSync("git", ["add", "-N", "new-" + ticket + ".test.js"]);
-  fs.appendFileSync(dir + "/set-aside.md", "- [noted] a thing — app.js:1 — why: out of scope\\n");
+  fs.appendFileSync(dir + "/set-aside.md", "- [not run (unattended)] live check of GET / — app.js:1 — why: needs the live service\\n"
+    + "- [vote: follow-up] round 1 G3 slow list — app.js:1 — why: the vote sent it to the follow-up ticket, out of scope here\\n");
+} else if (action === "edit-by-design") {
+  fs.appendFileSync("app.js", "// change for " + ticket + "\\n");
+  fs.appendFileSync(dir + "/set-aside.md", "- [by design] a silenced thread goes to Human — app.js:1 — why: D6, owner should confirm\\n");
+} else if (action === "edit-already-decided") {
+  fs.appendFileSync("app.js", "// change for " + ticket + "\\n");
+  fs.writeFileSync(dir + "/review-rounds.md", "## Round 1\\nOrigins: first-draft 2 · fix-introduced 0 · pre-existing 1 · not a defect 0\\n- G1 retry storm — app.js:1 — fix now, fixed\\n- G2 minors on parked threads — app.js:1 — already decided (D4)\\n");
+} else if (action === "edit-origins") {
+  fs.appendFileSync("app.js", "// change for " + ticket + "\\n");
+  fs.writeFileSync(dir + "/review-rounds.md", "## Round 1\\nOrigins: first-draft 2 · fix-introduced 0 · pre-existing 1 · not a defect 0\\n- G1 retry storm — app.js:1 — fix now, fixed\\n");
 } else if (action === "clean") {
   const h = cp.execFileSync("node", [".claude/scripts/kit-tools.mjs", "fingerprint", "--base", "origin/main"], { encoding: "utf8" }).trim();
   fs.writeFileSync(dir + "/post-op.md", "# post-op\\nFingerprint: " + h + "\\nResult: clean\\n");
@@ -102,6 +112,44 @@ const ticket = (key, extra = {}) => ({
   questions: [], decisions: [], open_findings: [], code_review: null, blocked_work: null, ...extra,
 });
 
+test("a finding the run set aside on its own judgment is never committed: it becomes the owner's question", () => {
+  const r = repo({ tickets: [ticket("ABC-1"), ticket("ABC-2")],
+    plan: { "/operate ABC-1": "edit-by-design", "/post-op ABC-1": "clean", "/operate ABC-2": "edit-already-decided", "/post-op ABC-2": "clean" } });
+  const out = runner(r, "run", "night");
+  assert.equal(out.status, 0, out.stdout + out.stderr);
+  const [a, b] = state(r).queue;
+  for (const t of [a, b]) {
+    assert.equal(t.state, "blocked", `${t.key} is not committed for review`);
+    assert.match(t.reason, /^question s1: 1 finding\(s\) set aside on the run's own judgment/);
+    assert.equal(t.questions[0].blocking, true);
+    assert.equal(t.questions[0].calls.length, 1);
+    assert.equal(git(r.work, "rev-parse", t.branch), t.blocked_work.commit, "the work waits in a checkpoint");
+  }
+  assert.match(a.questions[0].calls[0], /^set-aside\.md: \[by design\] a silenced thread goes to Human/);
+  assert.match(b.questions[0].calls[0], /^review-rounds\.md: .*already decided/);
+  assert.match(a.questions[0].context, /silenced thread/);
+});
+
+test("set-asides the vote or the run's limits decided, and a round's Origins line, don't stop a ticket", () => {
+  const r = repo({ tickets: [ticket("ABC-1"), ticket("ABC-2")], plan: { "/operate ABC-1": "edit", "/operate ABC-2": "edit-origins", "/post-op": "clean" } });
+  assert.equal(runner(r, "run", "night").status, 0);
+  assert.deepEqual(state(r).queue.map((t) => t.state), ["review", "review"]);
+});
+
+test("once the owner answers the set-aside question, the same findings don't stop the ticket again", () => {
+  const r = repo({ plan: { "/operate": "edit-by-design", "/post-op": "clean" } });
+  runner(r, "run", "night");
+  const s = state(r); const t = s.queue[0];
+  t.questions[0].answer = "accept them as written";
+  t.decisions.push({ id: "s1", decision: "accept them as written", by: "owner", date: "2026-01-02" });
+  t.state = "pending"; t.reason = null;
+  writeFileSync(join(r.work, ".claude/state/trains/night.json"), JSON.stringify(s));
+  writeFileSync(r.planFile, JSON.stringify({ "/operate": "noop", "/post-op": "clean", "/ticket-train-report": "report" }));
+  const out = runner(r, "run", "night");
+  assert.equal(out.status, 0, out.stdout + out.stderr);
+  assert.equal(state(r).queue[0].state, "review");
+});
+
 function repo({ tickets = [ticket("ABC-1")], plan = {}, workflow } = {}) {
   const root = mkdtempSync(join(tmpdir(), "train-run-"));
   const origin = join(root, "origin.git"), work = join(root, "work");
@@ -115,6 +163,8 @@ function repo({ tickets = [ticket("ABC-1")], plan = {}, workflow } = {}) {
   copyFileSync(join(HERE, "train-state.mjs"), join(work, ".claude/scripts/train-state.mjs"));
   copyFileSync(join(HERE, "train-run.mjs"), join(work, ".claude/scripts/train-run.mjs"));
   copyFileSync(join(HERE, "..", "run", "run-rules.md"), join(work, ".claude/ticket-trains/run-rules.md"));
+  mkdirSync(join(work, ".claude/workflows"), { recursive: true });
+  copyFileSync(join(KIT, "core/workflows/redesign-panel.js"), join(work, ".claude/workflows/redesign-panel.js"));
   writeFileSync(join(work, ".gitignore"), ".claude/state/\n");
   writeFileSync(join(work, "app.js"), "// app\n");
   git(work, "add", "-A"); git(work, "commit", "-q", "-m", "init"); git(work, "push", "-q", "origin", "main");
@@ -451,6 +501,16 @@ test("the kit workflow still needs a full contract; a project's own workflow nee
   const c = runner(r, "check", "night");
   assert.equal(c.status, 1);
   assert.match(JSON.parse(c.stdout).problems.join("\n"), /no ticket is ready/);
+});
+
+test("check refuses a run when the redesign panel isn't installed, for either workflow", () => {
+  for (const r of [repo(), repo({ tickets: [ownTicket("ABC-1")], workflow: PROJECT })]) {
+    spawnSync("git", ["mv", ".claude/workflows/redesign-panel.js", ".claude/workflows/redesign-panel.js.pre-agent-kit"], { cwd: r.work });
+    git(r.work, "commit", "-q", "-m", "no panel");
+    const out = runner(r, "check", "night");
+    assert.notEqual(out.status, 0);
+    assert.match(JSON.parse(out.stdout).problems.join("\n"), /redesign-panel\.js is missing/);
+  }
 });
 
 test("a project's own workflow doesn't need the kit's helper; the kit workflow does", () => {

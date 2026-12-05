@@ -365,6 +365,8 @@ This section is the one definition. Other commands cite it as "round rule N".
         a design change, not a fix, and you raise it yourself.
 
       Make no further edit to that part. The round's other `must_fix` items are still fixed in the same batch.
+    - **In an unattended run** the run rules (`.claude/ticket-trains/run-rules.md`) send the redesign to the
+      redesign panel (`.claude/workflows/redesign-panel.js`) instead of the note below.
     - **The redesign note goes to the owner before any edit** (round rule 6). Write it into `review-rounds.md` and
       post it with ticket op **comment** (first line `Redesign: <ticket>`). Keep it to one screen:
       1. **What happened:** the findings and fixes in this part so far, one line each, and the shared cause when

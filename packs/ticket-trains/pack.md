@@ -8,7 +8,8 @@ revisioned, validated, atomic).
 
 The run is `node .claude/scripts/train-run.mjs run <train>`, started by the owner in a terminal. Each command runs in
 its own fresh headless session in Claude Code's sandbox, under `.claude/ticket-trains/run-rules.md`: nothing live,
-nothing merged, a stop is a stop, and everything set aside is written down. A finished ticket waits committed on its
+nothing merged, a stop is a stop, a redesign is decided by a panel of three agents (or stops), nothing is set aside on
+the session's own judgment, and everything set aside is written down. A finished ticket waits committed on its
 own local branch for the owner's review, where it merges through `/discharge`. **Only tickets whose safety is
 `none` run.** A safety ticket (who gets contacted, minors, crisis, money, PII, access) is planned with the train but
 worked in a session with the owner: an unattended run can treat a serious safety defect as already decided and leave

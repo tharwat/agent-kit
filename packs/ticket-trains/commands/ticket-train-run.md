@@ -28,6 +28,13 @@ fresh headless session, in Claude Code's sandbox, under `.claude/ticket-trains/r
 - **A stop is a stop.** A session that needs the owner writes its question and ends. The runner keeps the work in a
   local checkpoint commit, blocks the ticket on that question, and moves to the next ticket. It never continues on
   its own recommendation.
+- **A redesign is decided by a panel, not a stop.** When review says a part needs a redesign, three agents with no
+  author context each judge it separately; code approves it only if all three propose the same change and none finds
+  it touches the ticket's scope, an owner decision or an Owner-Kept Gate. Approved: the plan is amended first, then
+  the part is rebuilt and reviewed like any change. Anything else stops the ticket with the three views.
+- **Nothing is set aside on the session's own judgment.** A session may set aside only what the review vote decided
+  or a check the run can't make. The runner reads the records: a finding the session called by design, already
+  decided, out of scope or parked is never committed; the ticket waits on that question.
 - **Everything set aside is written down** (`.claude/state/<ticket>/set-aside.md`), so the review starts there.
 - At the end one more fresh session writes the return report (`/ticket-train-report`):
   `.claude/state/trains/<train>-report.md`.
