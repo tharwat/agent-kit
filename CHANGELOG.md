@@ -27,6 +27,11 @@ decided. The owner's own run had made the same call, and only a later review rou
   session could not save the report. The sandbox and the deny list still bind every command: no writes outside the
   repo, no network but localhost, no settings files, no secret files, no `git push`, `commit` or `fetch`.
 - `train-run.mjs check` asks for `kit-tools.mjs` only when the train uses the kit's own workflow.
+- A project script that fetches `origin` itself (a coverage hash, say) failed in a session, because the network is
+  closed. Inside a session, `origin` now points at a local copy of the `origin/<base>` the runner fetched at the
+  start of the run (`.git/train-run-origin.git`, sharing the repo's objects). The script gets the same commits with
+  no network, and a push could only reach that local copy. Checked with a real project's coverage script in a real
+  sandboxed session: blocked before, the right hash after.
 
 **Upgrade touches:** with the ticket-trains pack (2.1.0), `.claude/scripts/train-state.mjs`,
 `.claude/scripts/train-run.mjs`, `.claude/ticket-trains/run-rules.md` and `/ticket-train-create`.

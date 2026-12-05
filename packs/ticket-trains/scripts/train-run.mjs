@@ -35,6 +35,7 @@ const TICKET_FAILURES = ["error_max_turns"];
 class Stop extends Error {}
 let stopRequested = false;
 let currentChild = null;
+let sessionGitEnv = {};
 
 // ---------------------------------------------------------------- small helpers
 
@@ -48,6 +49,21 @@ export function git(args, { allowFail = false } = {}) {
   const p = spawnSync("git", args, { encoding: "utf8" });
   if (p.status !== 0 && !allowFail) throw new Stop(`git ${args.join(" ")} failed: ${(p.stderr || p.stdout).trim().split("\n").pop()}`);
   return { ok: p.status === 0, out: (p.stdout ?? "").trim(), err: (p.stderr ?? "").trim() };
+}
+
+// A session has no network, but a project's own scripts may run `git fetch origin <base>` themselves (a coverage
+// hash, say). So inside a session, origin's URL is rewritten to a local bare copy of the origin/<base> the runner just
+// fetched: that fetch works offline and gets the same commits, and a push could only ever reach the local copy. The
+// copy lives in the git directory, borrows its objects (alternates), and is refreshed at the start of every run.
+export function localOrigin(base) {
+  const common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"]).out;
+  const mirror = join(common, "train-run-origin.git");
+  if (!existsSync(mirror)) git(["init", "-q", "--bare", mirror]);
+  writeFileSync(join(mirror, "objects", "info", "alternates"), `${join(common, "objects")}\n`);
+  git(["--git-dir", mirror, "fetch", "-q", common, `+refs/remotes/origin/${base}:refs/heads/${base}`]);
+  const url = git(["remote", "get-url", "origin"]).out;
+  const n = Number(process.env.GIT_CONFIG_COUNT) || 0;
+  return { GIT_CONFIG_COUNT: String(n + 1), [`GIT_CONFIG_KEY_${n}`]: `url.${mirror}.insteadOf`, [`GIT_CONFIG_VALUE_${n}`]: url };
 }
 
 export function slug(title) {
@@ -219,7 +235,7 @@ export async function runSession({ train, key, phase, prompt, system, resume, cl
   let timedOut = false, code, signal;
   try {
     ({ code, signal } = await new Promise((resolve) => {
-      const child = spawn(claude, args, { stdio: ["ignore", fd, fd] });
+      const child = spawn(claude, args, { stdio: ["ignore", fd, fd], env: { ...process.env, ...sessionGitEnv } });
       currentChild = child;
       const timer = setTimeout(() => { timedOut = true; child.kill("SIGTERM"); }, SESSION_TIMEOUT_MS);
       child.on("error", () => { clearTimeout(timer); resolve({ code: 127, signal: null }); });
@@ -480,6 +496,7 @@ export async function run(train, log = (m) => process.stdout.write(`${m}\n`)) {
     runIndex = (state.runs ?? []).length;
     update(train, "train", { runs: [...(state.runs ?? []), { started: now(), ended: null, outcome: null }] });
     git(["fetch", "-q", "origin", base]);
+    sessionGitEnv = localOrigin(base);
     const rules = readFileSync(RULES_FILE, "utf8");
     let failedInRow = 0;
     for (let t = nextTicket(readJson(path)); t && !stopRequested; t = nextTicket(readJson(path))) {

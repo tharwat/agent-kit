@@ -46,6 +46,12 @@ else if (action === "project-incomplete") { msg = "POST-OP REPORT\\n[issues]: âš
 else if (action === "edit-new") {
   fs.appendFileSync("app.js", "// change for " + ticket + "\\n");
   fs.writeFileSync("brand-new.js", "// new\\n");
+} else if (action === "fetch-origin") {
+  // What a project's own coverage script does: fetch origin itself, then read origin/main.
+  cp.execFileSync("git", ["fetch", "-q", "origin", "main"]);
+  fs.writeFileSync(dir + "/fetched.txt", cp.execFileSync("git", ["remote", "get-url", "origin"], { encoding: "utf8" }).trim() + "\\n"
+    + cp.execFileSync("git", ["rev-parse", "origin/main"], { encoding: "utf8" }).trim() + "\\n");
+  fs.appendFileSync("app.js", "// change for " + ticket + "\\n");
 } else if (action === "edit") {
   fs.appendFileSync("app.js", "// change for " + ticket + "\\n");
   fs.writeFileSync("new-" + ticket + ".test.js", "test\\n");
@@ -123,7 +129,7 @@ function repo({ tickets = [ticket("ABC-1")], plan = {}, workflow } = {}) {
   const fake = join(root, "fake-claude.cjs");
   writeFileSync(fake, FAKE); chmodSync(fake, 0o755);
   writeFileSync(join(root, "plan.json"), JSON.stringify({ "/ticket-train-report": "report", ...plan }));
-  return { root, work, fake, calls: join(root, "calls.jsonl"), planFile: join(root, "plan.json") };
+  return { root, origin, work, fake, calls: join(root, "calls.jsonl"), planFile: join(root, "plan.json") };
 }
 
 function runner(r, ...args) {
@@ -356,6 +362,17 @@ test("a run skips a safety ticket, says it waits for the owner, and check report
   assert.equal(a.run ?? null, null);
   assert.equal(b.state, "review");
   assert.match(out.stdout + out.stderr, /safety tickets wait for a session with you: ABC-1 \(who gets contacted: minors\)/);
+});
+
+test("a script that fetches origin inside a session gets the runner's fetched origin/main from a local copy", () => {
+  const r = repo({ plan: { "/operate ABC-1": "fetch-origin", "/post-op ABC-1": "clean" } });
+  const out = runner(r, "run", "night");
+  assert.equal(out.status, 0, out.stdout + out.stderr);
+  const [url, rev] = readFileSync(join(r.work, ".claude/state/ABC-1/fetched.txt"), "utf8").trim().split("\n");
+  assert.match(url, /train-run-origin\.git$/, "origin is rewritten to the local copy inside the session");
+  assert.equal(rev, git(r.work, "rev-parse", "origin/main"));
+  assert.equal(git(r.work, "remote", "get-url", "origin"), r.origin, "outside the session origin is unchanged");
+  assert.equal(state(r).queue[0].state, "review");
 });
 
 test("a kept branch that moved blocks only its ticket", () => {

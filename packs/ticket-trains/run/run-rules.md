@@ -18,7 +18,9 @@ before that review.
   unavailable (the commands' own skipped-row wording) and lists it in `set-aside.md` as `not run (unattended)`.
 - Commit, push, switch branches, rebase, reset, merge or fetch. The runner commits a finished ticket; your work stays
   uncommitted on the branch you start on. `git add -N` a new file so the fingerprint sees it. The runner fetched
-  `origin` before this session: where a command says to fetch, skip that step and use `origin/<base>` as it is.
+  `origin` before this session: where a command says to fetch, skip that step and use `origin/<base>` as it is. A
+  script that fetches `origin` itself still works: in this session `origin` points at the runner's local copy of
+  `origin/<base>`, so it gets the same commits with no network.
 - Write anywhere outside the repo, memory included. Lessons a command would save to memory go to
   `.claude/state/<ticket>/lessons.md`.
 - Change the train's state file. The runner owns it.
