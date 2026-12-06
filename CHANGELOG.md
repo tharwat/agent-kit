@@ -7,7 +7,8 @@ installed version before an upgrade.
 ## 1.17.0-rc.1 — candidate, not released
 
 - Install completion requires ancestry or exact changed-path tree evidence in integration history. An inherited
-  lock cannot hide unmerged hand work, and later lock updates cannot erase a completed merge or squash.
+  lock cannot hide unmerged hand work, and later lock updates cannot erase a completed merge or squash. Literal
+  filenames retain leading whitespace and pathspec-like characters throughout the proof.
 - Follow the sole configured push remote, protect abbreviated `heads/` destinations, and retain the selected
   remote when a remote-group name collides. Completed installs recover without reflogs; durable starting revisions
   distinguish new upgrade attempts from completed branches. Independent review of these repairs remains pending.

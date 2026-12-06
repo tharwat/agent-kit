@@ -3442,8 +3442,9 @@ def install_landed(top, main_branch, changed):
     start = start or git_out(top, "merge-base", main, INSTALL_BRANCH)
     if not start or start == tip:
         return False
-    names = git_out(top, 'diff', '--name-only', '--no-renames', '-z', start, tip)
-    paths = [name for name in (names or '').split('\0') if name]
+    names = git_out(top, 'diff', '--name-status', '--no-renames', '-z', start, tip)
+    # A status prefix keeps git_out's outer whitespace trim away from literal filenames.
+    paths = (names or '').split('\0')[1::2]
     if not paths:
         return False
     # Tree metadata includes exact blob identities, modes and deletions, without reading file contents.

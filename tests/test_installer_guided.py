@@ -231,6 +231,22 @@ class Guided(TempDirs, unittest.TestCase):
         self.assertEqual(git(wt, 'rev-parse', 'HEAD'), tip)
         self.assertEqual(read(os.path.join(wt, 'hand-work.md')), 'unfinished customization\n')
 
+    def test_completion_proof_preserves_literal_whitespace_and_magic_paths(self):
+        first = self._commit_install()
+        git(first, 'push', '-q', 'origin', 'HEAD:main')
+        for name in (' hand-work.md', '\thand-work.md', '\nhand-work.md', ':(glob)hand-work*'):
+            _path, draft = self.draft()
+            wt = draft['notes']['install_worktree']
+            write(os.path.join(wt, name), 'unmerged literal path\n')
+            git(wt, '--literal-pathspecs', 'add', '--', name)
+            git(wt, 'commit', '-q', '-m', 'ABC-67: literal hand work')
+            with self.subTest(filename=name):
+                self.assertFalse(agent_kit.earlier_attempt(self.top, 'main')['finished'])
+                _path, again = self.draft()
+                self.assertEqual(again['notes']['install_worktree'], wt)
+                self.assertEqual(read(os.path.join(wt, name)), 'unmerged literal path\n')
+            git(wt, 'push', '-q', 'origin', 'HEAD:main')
+
     def _completed_install_after_lock_advance(self, squash):
         if not squash:
             git(self.top, 'config', 'core.logAllRefUpdates', 'false')
