@@ -3424,17 +3424,22 @@ def link_env_files(top, wt):
 def install_landed(top, main_branch, changed):
     """True when the install branch already reached origin/<main_branch> and its worktree holds nothing uncommitted:
     the branch was committed to and every commit is on main (a merge), or its committed lock is the one on main (a
-    squash merge). A branch never committed to is an attempt still in progress, even though main contains its tip."""
+    squash merge). The saved starting revision distinguishes an untouched new attempt even when it inherits a lock.
+    Legacy attempts use their reflog or matching committed locks, so lost reflogs cannot strand completed installs."""
     main = f"origin/{main_branch}"
     if changed or not main_branch or git_out(top, "rev-parse", "--verify", "--quiet", main) is None:
         return False
+    on_branch = git_out(top, "rev-parse", "--verify", "--quiet", f"{INSTALL_BRANCH}:{LOCK_PATH}")
+    same_lock = on_branch is not None and on_branch == git_out(
+        top, "rev-parse", "--verify", "--quiet", f"{main}:{LOCK_PATH}")
     own = git_out(top, "rev-list", "--count", f"{main}..{INSTALL_BRANCH}")
     if own == "0":
+        start = git_out(top, "config", "--get", f"branch.{INSTALL_BRANCH}.agentKitStart")
+        if start:
+            return start != git_out(top, "rev-parse", INSTALL_BRANCH)
         moves = (git_out(top, "reflog", "show", "--format=%H", INSTALL_BRANCH) or "").splitlines()
-        return len(moves) > 1  # created, then committed to
-    on_branch = git_out(top, "rev-parse", "--verify", "--quiet", f"{INSTALL_BRANCH}:{LOCK_PATH}")
-    return on_branch is not None and on_branch == git_out(top, "rev-parse", "--verify", "--quiet",
-                                                          f"{main}:{LOCK_PATH}")
+        return len(moves) > 1 or same_lock
+    return same_lock
 
 
 def earlier_attempt(top, main_branch=None):
@@ -3531,6 +3536,11 @@ def install_worktree(target, main_branch, worktree_dir=None, fresh=False):
     rc, _o, err = git_run(top, "config", f"branch.{INSTALL_BRANCH}.agentKitIntegration", main_branch)
     if rc:
         raise KitError(f"could not record the install integration branch: {err}")
+    if not exists:
+        start = git_out(top, 'rev-parse', INSTALL_BRANCH)
+        rc, _o, err = git_run(top, 'config', f'branch.{INSTALL_BRANCH}.agentKitStart', start)
+        if rc:
+            raise KitError(f"could not record the install starting revision: {err}")
     link_env_files(top, os.path.realpath(path))
     return os.path.realpath(path)
 

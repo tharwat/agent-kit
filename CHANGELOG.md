@@ -6,6 +6,9 @@ installed version before an upgrade.
 
 ## 1.17.0-rc.1 — candidate, not released
 
+- Follow the sole configured push remote, protect abbreviated `heads/` destinations, and retain the selected
+  remote when a remote-group name collides. Completed installs recover without reflogs; durable starting revisions
+  distinguish new upgrade attempts from completed branches. Independent review of these repairs remains pending.
 - Repair independent review findings: preflight discovers locally without creating a draft/worktree; legacy
   attempts retain lock-recorded integration; remote completion is refreshed before reuse, and completed retained
   branches are preserved before upgrades. Branch guards cover matching/wildcard and configured destinations,

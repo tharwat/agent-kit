@@ -193,6 +193,29 @@ class Guided(TempDirs, unittest.TestCase):
         self.assertEqual(git(new, "rev-parse", "HEAD"), merged)
         self.assertTrue(os.path.isdir(wt + '-' + agent_kit.Kit(KIT).version))
 
+    def test_completed_legacy_branch_without_reflogs_starts_current_upgrade(self):
+        git(self.top, 'config', 'core.logAllRefUpdates', 'false')
+        wt = self._commit_install()
+        old = git(wt, 'rev-parse', 'HEAD')
+        git(wt, 'push', '-q', 'origin', 'HEAD:main')
+        git(self.top, 'worktree', 'remove', wt)
+        # Model a legacy installer, before durable start metadata existed.
+        if agent_kit.git_out(self.top, 'config', '--get', 'branch.agent-kit/install.agentKitStart'):
+            git(self.top, 'config', '--unset', 'branch.agent-kit/install.agentKitStart')
+        other = os.path.join(self.tmp(), 'without-reflog-updater')
+        subprocess.run(['git'] + GIT_ID + ['clone', '-q', self.origin, other], check=True, capture_output=True)
+        write(os.path.join(other, 'advanced.md'), 'current integration\n')
+        git(other, 'add', 'advanced.md')
+        git(other, 'commit', '-q', '-m', 'ABC-63: advance integration')
+        git(other, 'push', '-q', 'origin', 'main')
+        self.assertEqual(git(self.top, 'reflog', 'show', '--format=%H', agent_kit.INSTALL_BRANCH), '')
+        _path, draft = self.draft()
+        new = draft['notes']['install_worktree']
+        self.assertEqual(git(new, 'rev-parse', 'HEAD'), git(other, 'rev-parse', 'HEAD'))
+        self.assertIn(old, git(self.top, 'for-each-ref', '--format=%(objectname)', 'refs/heads/agent-kit/install-*'))
+        _path, repeated = self.draft()
+        self.assertEqual(repeated['notes']['install_worktree'], new)
+
     def test_draft_and_preflight_write_nothing_in_the_project(self):
         before, lane = snapshot(self.top), snapshot(self.lane)
         path, d = self.draft()

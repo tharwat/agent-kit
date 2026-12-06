@@ -330,6 +330,47 @@ class SeparateReleaseBranchTests(HookCase):
         self.assertBlocked('git -c remote.origin.mirror push origin')
         self.assertAllowed('git -c remote.origin.mirror= push origin HEAD:feature/abc-1-nav')
 
+    def test_sole_remote_and_remote_group_names_follow_real_push_selection(self):
+        repo = make_repo(self.project, 'sole-remote', 'feature/abc-5-work')
+        git(repo, '-c', 'user.name=Kit Test', '-c', 'user.email=kit@example.invalid',
+            '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-m', 'fixture')
+        bare = os.path.join(self.project, 'sole-origin.git')
+        git(self.project, 'init', '--bare', bare)
+        git(repo, 'remote', 'add', 'only', bare)
+        git(repo, 'config', 'remote.only.push', 'HEAD:stable')
+        native = subprocess.run(['git', '-C', repo, 'push', '--dry-run', '--porcelain'],
+                                capture_output=True, text=True, check=True).stdout
+        self.assertIn('refs/heads/stable', native)
+        with self.subTest(selection='sole remote'):
+            self.assertBlocked('git push', cwd=repo)
+        self.assertAllowed('git push only HEAD:feature/abc-5-work', cwd=repo)
+        git(repo, 'remote', 'rename', 'only', 'publish')
+        git(repo, 'remote', 'add', 'other', bare)
+        git(repo, 'config', 'remote.other.push', 'HEAD:refs/heads/feature/abc-5-work')
+        git(repo, 'config', 'remotes.publish', 'other')
+        native = subprocess.run(['git', '-C', repo, 'push', '--dry-run', '--porcelain', 'publish'],
+                                capture_output=True, text=True, check=True).stdout
+        # Older Git selects publish; versions supporting push groups may select other.
+        self.assertTrue('refs/heads/stable' in native or 'refs/heads/feature/abc-5-work' in native)
+        self.assertBlocked('git push publish', cwd=repo)
+
+    def test_abbreviated_head_destinations_are_protected(self):
+        repo = make_repo(self.project, 'abbreviated-heads', 'feature/abc-6-work')
+        git(repo, '-c', 'user.name=Kit Test', '-c', 'user.email=kit@example.invalid',
+            '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-m', 'fixture')
+        bare = os.path.join(self.project, 'abbreviated-origin.git')
+        git(self.project, 'init', '--bare', bare)
+        git(repo, 'remote', 'add', 'origin', bare)
+        for target in ('integration', 'stable'):
+            git(repo, 'push', 'origin', 'HEAD:refs/heads/' + target)
+            native = subprocess.run(['git', '-C', repo, 'push', '--dry-run', '--porcelain',
+                                     'origin', 'HEAD:heads/' + target],
+                                    capture_output=True, text=True, check=True).stdout
+            self.assertIn('refs/heads/' + target, native)
+            self.assertBlocked('git push origin HEAD:heads/' + target, cwd=repo)
+            self.assertBlocked('git -c remote.origin.push=HEAD:heads/' + target + ' push origin', cwd=repo)
+        self.assertAllowed('git push origin HEAD:refs/heads/feature/abc-6-work', cwd=repo)
+
     def test_real_git_dry_run_confirms_matching_and_configured_destinations(self):
         repo = make_repo(self.project, 'actual-push', 'feature/abc-4-work')
         git(repo, '-c', 'user.name=Kit Test', '-c', 'user.email=kit@example.invalid',

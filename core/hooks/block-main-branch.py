@@ -75,7 +75,7 @@ def normalize_ref(ref):
     return ref
 
 
-def check_push(args, directory, main, branch_of=None, protected=(), config=None, resolve=None):
+def check_push(args, directory, main, branch_of=None, protected=(), config=None, resolve=None, remote_names=()):
     branch_of = branch_of or current_branch
     config = config or (lambda key: [])
     resolve = resolve or (lambda value: value)
@@ -115,15 +115,18 @@ def check_push(args, directory, main, branch_of=None, protected=(), config=None,
 
     remote = (positionals[0] if positionals else repo_option) or (
         last('branch.' + branch + '.pushRemote') if branch else None) or last('remote.pushDefault') or (
-        last('branch.' + branch + '.remote') if branch else None) or 'origin'
+        last('branch.' + branch + '.remote') if branch else None) or (
+            remote_names[0] if len(remote_names) == 1 else 'origin')
     remotes = [remote]
     groups = config('remotes.' + remote)
     if groups:
-        remotes = [item for group in groups for item in group.split()]
+        # Git versions differ on push groups; a group must never hide a real selected remote.
+        remotes.extend(item for group in groups for item in group.split() if item != remote)
 
     def guard_destination(destination):
         for target in protected:
-            if fnmatch.fnmatchcase(target, destination) or fnmatch.fnmatchcase('refs/heads/' + target, destination):
+            if any(fnmatch.fnmatchcase(ref, destination)
+                   for ref in (target, 'heads/' + target, 'refs/heads/' + target)):
                 raise Blocked('`git push` targets protected branch `%s`' % target)
 
     for remote in remotes:
@@ -214,7 +217,8 @@ def check_git(args, directory, main, branches=None, protected=()):
             raise Blocked("`git commit` on `%s`" % branch_of(directory))
     elif sub == "push":
         check_push(rest, directory, main, branch_of, protected, config,
-                   lambda value: read_git('rev-parse', '--symbolic-full-name', value))
+                   lambda value: read_git('rev-parse', '--symbolic-full-name', value),
+                   (read_git('remote') or '').splitlines())
     elif sub in ("checkout", "switch"):
         actual_directory = read_git('rev-parse', '--show-toplevel') or directory
         target = kit_facts.switched_to(sub, rest, actual_directory, main)
