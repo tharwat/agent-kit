@@ -11,11 +11,16 @@ import time
 
 
 def stop_group(process):
+    # Callers allow at least two seconds before killing this guardian. Leader waiting
+    # and descendant probing share one grace period; cleanup must finish inside it.
+    until = time.monotonic() + 1
     try:
         os.killpg(process.pid, signal.SIGTERM)
-        process.wait(timeout=2)
+        try:
+            process.wait(timeout=max(0.01, until - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
         # The leader can exit before background children. Reaping the leader is insufficient.
-        until = time.monotonic() + 2
         while time.monotonic() < until:
             try:
                 os.killpg(process.pid, 0)
@@ -27,12 +32,7 @@ def stop_group(process):
                 pass
             time.sleep(0.02)
         os.killpg(process.pid, signal.SIGKILL)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        process.wait(timeout=2)
+        process.wait(timeout=0.5)
     except ProcessLookupError:
         pass
 
@@ -65,30 +65,40 @@ class GuardedProcess(subprocess.Popen):
 
 
 def guard(reader, deadline, argv):
-    process = subprocess.Popen(argv, start_new_session=True)
+    process = None
+    cancellation = 0
+
+    def terminate(signum, frame):
+        nonlocal cancellation
+        # Signal handlers only record intent. Raising here can skip finally during
+        # watcher startup or interrupt cleanup itself; locks here can deadlock.
+        cancellation = signum
 
     def parent_lifetime():
         try:
             while os.read(reader, 1):
                 pass
         finally:
-            stop_group(process)
-
-    def terminate(signum, frame):
-        stop_group(process)
-        raise SystemExit(128 + signum)
+            terminate(signal.SIGTERM, None)
 
     signal.signal(signal.SIGTERM, terminate)
     signal.signal(signal.SIGINT, terminate)
-    watcher = threading.Thread(target=parent_lifetime, daemon=True)
-    watcher.start()
     try:
-        return process.wait(timeout=max(0.01, deadline - time.time()))
-    except subprocess.TimeoutExpired:
-        stop_group(process)
-        return 124
+        # Install non-raising handlers before creating anything that needs cleanup.
+        process = subprocess.Popen(argv, start_new_session=True)
+        watcher = threading.Thread(target=parent_lifetime, daemon=True)
+        watcher.start()
+        while process.poll() is None:
+            if time.time() >= deadline:
+                return 124
+            if cancellation:
+                return 128 + cancellation
+            time.sleep(min(0.02, max(0, deadline - time.time())))
+        return process.returncode
     finally:
-        stop_group(process)
+        # Recorded cancellation cannot interrupt or restart this single cleanup.
+        if process is not None:
+            stop_group(process)
 
 
 if __name__ == '__main__':
