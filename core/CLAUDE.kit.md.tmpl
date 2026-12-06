@@ -17,11 +17,11 @@ Binding on Claude Code and Codex alike. Project rules go in `CLAUDE.md`, never h
 
 ## Owner-Kept Gates
 
-Agents decide everything else. These need the owner's explicit yes at the time: <!-- codex-restate -->
+Agents decide everything else. These need the owner's explicit yes; reuse a supplied authorization within its scope: <!-- codex-restate -->
 
 - **G1** Production builds and releases <!-- codex-restate -->
 - **G2** Writes to production data, except rows the agent created with `<SYNTHETIC_MARKER>` <!-- codex-restate -->
-- **G3** Merging to `<MAIN_BRANCH>`. An unattended run never merges; its tickets wait for the owner's review <!-- codex-restate -->
+- **G3** Merging to `<MAIN_BRANCH>`. Unattended delivery needs explicit scoped authorization; never ask again within it <!-- codex-restate -->
 - **G4** Admin-override merges, or bypassing branch protection <!-- codex-restate -->
 - **G5** Destructive schema steps: DROP, final column removal, data deletion <!-- codex-restate -->
 - **G6** Making data readable by clients: policies, grants, public buckets <!-- codex-restate -->
@@ -36,9 +36,9 @@ queries need no gate. Elsewhere, cite gates by label (`G2`) only; edit them here
 A change to `<CRITICAL_SYSTEMS>` is agent-approved with stricter checks unless it hits a gate: (1) find every consumer; (2) record its need and risk on the ticket; (3) add tests, regressions included, keeping existing ones green; (4) verify before merge. A post-merge failure is fixed forward on a new ticket and alerts the owner. <!-- codex-restate -->
 
 Review severity: **S1** data integrity (loss, corruption, wrong writes, cross-tenant exposure), **S2** auth and
-security, **S3** `<CRITICAL_DOMAIN>`, **S4** anything else normal use reaches. S1–S4 are must-fix, and in the first
-review round so is any defect with a small fix. Only the review's voters, never the author, send a bounded defect
-that normal use doesn't reach to the follow-up ticket.
+security, **S3** `<CRITICAL_DOMAIN>`, **S4** anything else normal use reaches. Every confirmed defect is repaired and verified in the same run, including discovered existing bugs.
+Record existing repairs separately with their reproduction and regression. Severity and origin organize the
+work; they do not authorize leaving a confirmed defect unresolved or automatically creating another ticket.
 
 ## Git and workflow
 
@@ -64,7 +64,7 @@ that normal use doesn't reach to the follow-up ticket.
 - **`/peer-review`**: the owner's call per ticket. After a pass, an unresolved verified finding stops `/discharge`.
 - **`/verify`** runs on the feature branch, locally against real services, before merge.
 - **`/discharge`** checks the shipped tree is the reviewed one, commits, opens the PR, waits for required checks if
-  `<HAS_CI>` is `true`, merges after G3, closes the ticket and files its noted items.
+  `<HAS_CI>` is `true`, merges after G3, closes the ticket only after the authorized delivery and all confirmed repairs are verified.
 - Packs extend commands through `## /<command>` sections in `.claude/packs/*.md`, read at hook lines.
 
 ## Working rules
@@ -85,7 +85,7 @@ that normal use doesn't reach to the follow-up ticket.
 - **Add tests for every change**, even unasked. Mutation-test behavioural checks: each fails with its guard deleted.
 - Build the deliverable, not machinery around it. Automation resolves edge cases instead of exiting to a human.
 - **A review claim is a hypothesis until verified.** Fix a verified must-fix defect on that ticket, even if
-  pre-existing; only the review's vote or independent new capability makes a new ticket.
+  pre-existing; a disproved finding needs evidence. No defect is automatically filed elsewhere to make the current run pass.
 - Follow codebase conventions; keep existing comments, headers and imports. Unless asked, don't remove
   unused-looking code, reformat untouched code, or broadly refactor, rename or move.
 - **Ask the owner only** for a product decision, a gate or a truly ambiguous task: one question at a time, plain
@@ -103,6 +103,9 @@ that normal use doesn't reach to the follow-up ticket.
 - After merge: deploy confirmed and `<LOG_SINK>` read.
 - A code change comes with a plan (≤ 8 bullets), the exact paths read, the diff, verification steps, and a rollback
   plan when risky. If a required file can't be read, stop and ask.
+- Continue authorized work through the requested outcome. Give progress updates at least every 60 seconds.
+  Before stopping, say Finished, Waiting on you, or Blocked externally; name the exact owner action when needed.
+  A completed subtask is not a reason to stop, and never imply background work after the turn has ended.
 - Reports separate checks run, failed, unavailable and waived; test counts come from the runner. Never call
   uncommitted work committed, an unmerged branch shipped, or a static check runtime verification. For an owner-run
   step, give one `!` line with absolute paths. End every report with `Owner action: none` or the single action the

@@ -79,11 +79,26 @@ def variant(base, path, value):
 
 
 DELETE = object()
+GATES = """| Self-red-team | ✅ Ran | scope and hostile probes recorded |
+| Contract audit | ✅ 1/1 rows | C1 exact input and mutation proof |
+| Observability | ✅ Pass | start, success and failure paths |
+| Security | ✅ Pass | no exposed credentials |
+| API Contract | ⏭️ Skipped | no API change |
+| Migration Guard | ⏭️ Skipped | no schema change |
+| Compliance | ⏭️ Skipped | no copy change |
+| Docs Update | ✅ Updated | affected command documentation |
+| Test | ✅ Pass | 18 unit tests |
+| Mock Fidelity | ⏭️ Skipped | no test doubles changed |
+| Code review | ✅ Clear | independent final snapshot review complete |
+"""
+COMPLETION_PATH = ".claude/state/ABC-12/completion.json"
+COMPLETION = {"fingerprint": FP, "review": {"status": "complete", "independent": True,
+              "fingerprint": FP, "evidence": "validated review.txt for frozen snapshot"}, "findings": []}
 GOOD = {
     "triage": "# Triage ABC-12\n\n%s\n|---|---|---|---|---|---|---|---|---|---|\n| C1 | S4 | x | y | z | a | b | c | d | |\n"
               % HEADER,
     "operate": "Self-review: ABC-12\nFingerprint: %s\nCovers: whole branch\nInventory: Plan\n" % FP,
-    "post-op": "# Post-op\n\nFingerprint: %s\nResult: clean\n" % FP,
+    "post-op": GATES + "\nFingerprint: %s\nResult: clean\n" % FP,
     "handoff": "---\nbranch: feature/abc-12-x\n---\n# Handoff\n\n## Git state\nBranch: feature/abc-12-x. Ahead: 1.\n",
 }
 PATHS = {"triage": ".claude/state/ABC-12/triage.md", "operate": ".claude/state/ABC-12/self-review.md",
@@ -106,6 +121,8 @@ class Case(unittest.TestCase):
             self.write(INVENTORY_PATH, dumps(INVENTORY))  # /operate writes the inventory before its record
         if rel == PATHS["triage"] and not os.path.exists(os.path.join(self.project, PLAN_CHECK_PATH)):
             self.write(PLAN_CHECK_PATH, dumps(PLAN_CHECK))  # triage Step 4.8 writes it with the contract
+        if rel == PATHS["post-op"] and not os.path.exists(os.path.join(self.project, COMPLETION_PATH)):
+            self.write(COMPLETION_PATH, dumps(COMPLETION))
         path = os.path.join(self.project, rel)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
@@ -175,12 +192,55 @@ class Kinds(Case):
         self.write(PATHS["triage"], GOOD["triage"].replace("| Proved by |", "| Discharge |"))
         self.assertEqual(self.check("triage").returncode, 0)
 
-    def test_post_op_docs_only_and_other_results(self):
-        for text in ("Fingerprint: none (no reviewable change)\nResult: clean\n",
-                     "Fingerprint: %s\nResult: escalate\n" % FP):
-            with self.subTest(text=text[:30]):
-                self.write(PATHS["post-op"], text)
-                self.assertEqual(self.check("post-op").returncode, 0)
+    def test_post_op_docs_only_and_explicit_owner_acceptance(self):
+        docs = variant(COMPLETION, ["fingerprint"], "none (no reviewable change)")
+        docs["review"] = {"status": "not_required"}
+        self.write(COMPLETION_PATH, dumps(docs))
+        report = GATES.replace("✅ Clear", "⏭️ Skipped — no reviewable change")
+        self.write(PATHS["post-op"], report + "Fingerprint: none (no reviewable change)\nResult: clean\n")
+        self.assertEqual(self.check("post-op").returncode, 0)
+        accepted = dict(COMPLETION, owner_acceptance="Owner explicitly accepts the named bounded defect R1-1.")
+        self.write(COMPLETION_PATH, dumps(accepted))
+        self.write(PATHS["post-op"], GOOD["post-op"].replace("Result: clean", "Result: escalate"))
+        self.assertEqual(self.check("post-op").returncode, 0)
+
+    def test_bare_clean_record_cannot_discharge(self):
+        self.write(PATHS["post-op"], "Fingerprint: %s\nResult: clean\n" % FP)
+        result = self.check("post-op")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("missing gate: Test", result.stdout)
+
+    def test_missing_stale_or_unavailable_independent_review_blocks(self):
+        self.write(PATHS["post-op"], GOOD["post-op"])
+        for data in [variant(COMPLETION, ["review", "status"], "unavailable"),
+                     variant(COMPLETION, ["review", "independent"], False),
+                     variant(COMPLETION, ["review", "fingerprint"], "cd" * 32),
+                     variant(COMPLETION, ["review"], DELETE)]:
+            self.write(COMPLETION_PATH, dumps(data))
+            self.assertEqual(self.check("post-op").returncode, 1)
+        os.rename(os.path.join(self.project, COMPLETION_PATH), os.path.join(self.project, COMPLETION_PATH + ".saved"))
+        self.assertIn("completion.json doesn't exist", self.check("post-op").stdout)
+
+    def test_prior_defects_cannot_be_discarded_or_filed_as_resolved(self):
+        self.write(PATHS["post-op"], GOOD["post-op"])
+        self.write(".claude/state/ABC-12/review-rounds.md", "[R1-1] confirmed pre-existing defect\n")
+        self.assertIn("omits prior findings: R1-1", self.check("post-op").stdout)
+        for status in ["noted", "follow-up", "unresolved", "accepted_by_owner"]:
+            data = dict(COMPLETION, findings=[{"id": "R1-1", "status": status, "evidence": "filed on another ticket"}])
+            self.write(COMPLETION_PATH, dumps(data))
+            self.assertIn("unresolved finding: R1-1", self.check("post-op").stdout)
+        data["findings"][0].update(status="resolved", evidence="repair verified by regression test on current source")
+        self.write(COMPLETION_PATH, dumps(data))
+        self.assertEqual(self.check("post-op").returncode, 0)
+
+    def test_skipped_codex_or_failed_gate_cannot_be_clean(self):
+        for report in [GOOD["post-op"].replace("✅ Clear", "⏭️ Skipped — Codex"),
+                       GOOD["post-op"].replace("✅ Clear", "✅ 2 found, 1 resolved"),
+                       GOOD["post-op"].replace("✅ 1/1 rows", "✅ 1/2 rows"),
+                       GOOD["post-op"].replace("| Test | ✅ Pass", "| Test | ✅ Made up verdict"),
+                       GOOD["post-op"].replace("| Test | ✅ Pass", "| Test | ⚠️ Issues found")]:
+            self.write(PATHS["post-op"], report)
+            self.assertEqual(self.check("post-op").returncode, 1)
 
     def test_post_op_capped_is_no_longer_an_end_state(self):
         self.write(PATHS["post-op"], "Fingerprint: %s\nResult: capped\n" % FP)

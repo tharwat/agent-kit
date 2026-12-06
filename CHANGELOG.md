@@ -4,6 +4,25 @@
 Each entry says what changed and what an upgrade will touch. The installer prints the entries newer than a project's
 installed version before an upgrade.
 
+## 1.16.0 — 2026-12-05
+
+- Continue authorized work through the requested outcome, reuse scoped approvals and report progress at least
+  every 60 seconds. Every turn ends with an explicit finished, waiting or externally blocked status.
+- Every confirmed defect requires repair and verification in the same run, including pre-existing findings.
+  Review votes cannot discharge defects into automatic follow-up tickets. Independent Codex review on final
+  code is mandatory under either host; unavailable or skipped review blocks completion.
+- Post-op records require gate rows and `completion.json` binding independent review and all prior finding
+  dispositions to the final fingerprint. Old bare clean records need a new post-op; this is an intentional
+  upgrade requirement. Manual records are structural evidence, not a worker isolation boundary.
+- Core adds the host-owned SQLite recovery controller. The opt-in `symphony` integration library adds persisted
+  stage requests, resume, review feedback and a capability-protected loopback endpoint. It starts no services and
+  requires a trusted project adapter; no hosted delivery adapter or production deployment is included.
+- Deterministic checks cover crash boundaries, source/review staleness, retained findings, deadline preservation,
+  delivered-checkout verification and install/reapply/customization behavior. No additional model runs are needed.
+- Legacy ticket-trains cannot mark executable kit work finished when their sandbox makes independent Codex
+  review unavailable; they keep it blocked for review. The Symphony library does not automatically replace that
+  runner. Upgrade touches core 1.16.0, ticket-trains 2.3.0, node-esm/typescript 1.2.0; Symphony 0.1.0 is opt-in.
+
 ## 1.15.0 — 2026-12-05
 
 **A redesign during an unattended run is decided by a panel, not a stop.** Before, every redesign `/post-op` called

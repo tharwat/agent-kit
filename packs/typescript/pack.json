@@ -1,6 +1,6 @@
 {
   "name": "typescript",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "TypeScript: a type-check hook after each edit, vitest/jest test discipline, mock-fidelity lens, type-ripple and request/response type checks.",
   "kind": "stack",
   "requires": ["core"],

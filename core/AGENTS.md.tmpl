@@ -21,10 +21,10 @@ Codex loads this file, not `CLAUDE.md`, so the must-never-miss lines are copied 
 - **No new dependency** unless `<DEPENDENCY_POLICY>` allows it; record why on the ticket or PR. <!-- codex-restate -->
 - **No CI, deploy or release triggers** outside the owner-invoked commands that own them, which still stop at their gates. <!-- codex-restate -->
 - **Never invent a ticket key, ID or URL.** Write only one you fetched or created this session. <!-- codex-restate -->
-Agents decide everything else. These need the owner's explicit yes at the time: <!-- codex-restate -->
+Agents decide everything else. These need the owner's explicit yes; reuse a supplied authorization within its scope: <!-- codex-restate -->
 - **G1** Production builds and releases <!-- codex-restate -->
 - **G2** Writes to production data, except rows the agent created with `<SYNTHETIC_MARKER>` <!-- codex-restate -->
-- **G3** Merging to `<MAIN_BRANCH>`. An unattended run never merges; its tickets wait for the owner's review <!-- codex-restate -->
+- **G3** Merging to `<MAIN_BRANCH>`. Unattended delivery needs explicit scoped authorization; never ask again within it <!-- codex-restate -->
 - **G4** Admin-override merges, or bypassing branch protection <!-- codex-restate -->
 - **G5** Destructive schema steps: DROP, final column removal, data deletion <!-- codex-restate -->
 - **G6** Making data readable by clients: policies, grants, public buckets <!-- codex-restate -->
@@ -62,13 +62,14 @@ Each skill is a separate invocation, not the whole pipeline; keep the ticket key
 | Plan | `/triage <ticket>` | `$triage <ticket>` |
 | Build | `/operate` | `$operate` |
 | Review own work | `/post-op` | `$post-op` |
-| Post-op review round | consensus review, fallback `/code-review high` | `⏭️ Skipped — Codex` |
+| Post-op review round | consensus review with independent findings | fresh read-only Codex review; never skipped |
 | Peer review (optional) | `/peer-review` | `$peer-review` |
 | Discharge | `/discharge` | `$discharge` |
 | Supporting | `/verify`, `/test`, `/investigate`, `/pressure-test`, `/handoff`, `/resume`, the gate commands | same name with `$` |
 
-- Record the review-round row as `⏭️ Skipped — Codex`; it counts as passing for `$discharge`. `⚠️ Not run` and
-  `⚠️ N open` do not. Never report a step as run when it wasn't.
+- A fresh independent Codex review is mandatory on reviewable changes under either host. The implementer's
+  self-review is additional coverage. An unavailable or skipped reviewer leaves post-op incomplete and blocks
+  discharge. Follow `.claude/commands/post-op.md`; optional peer review never substitutes for this gate.
 - `$peer-review` runs `$bteam` and `$codex-review`. It is optional; once a pass has run, an unresolved verified
   finding stops `$discharge`.
 
@@ -101,7 +102,15 @@ Each skill is a separate invocation, not the whole pipeline; keep the ticket key
 If a shared file seems to conflict with this one, the shared file wins for the rule; this file wins only for how
 Codex carries it out. Raise a real conflict as a bug before going on.
 
-## Reporting
+## Continuation and reporting
+
+Continue authorized work through the requested outcome, including the next workflow stage. Do not end a turn
+merely because a command or test finished. Give progress updates at least every 60 seconds; name any running
+review/build/test and whether the owner needs to act. Before stopping, state Finished, Waiting on you, or
+Blocked externally, with the exact remaining work and owner action. Never imply background work after the turn
+ends unless a real process is running and its result collection is arranged. Preserve recorded authorizations
+and budgets; ask only for a genuinely missing decision, permission or spending limit.
+
 
 Separate checks that ran, failed, were unavailable or were waived. Take test counts from the runner. Never call uncommitted work committed, an unmerged branch shipped, or a static check runtime
 verification. End with `Owner action: none` or the single action the owner must take now.

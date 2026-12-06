@@ -15,7 +15,8 @@ before that review.
   with what it would have checked. Never fake it.
 - Open or source a `.env` or other secret file. Tests run on the values they set for themselves.
 - Send code to an outside review engine. Codex can't run here: a review step that would use it records the engine as
-  unavailable (the commands' own skipped-row wording) and lists it in `set-aside.md` as `not run (unattended)`.
+  unavailable and lists it in `set-aside.md` as `not run (unattended)`. Mandatory independent review
+  remains incomplete: executable work cannot report clean or be committed as a finished ticket by this runner.
 - Commit, push, switch branches, rebase, reset, merge or fetch. The runner commits a finished ticket; your work stays
   uncommitted on the branch you start on. `git add -N` a new file so the fingerprint sees it. The runner fetched
   `origin` before this session: where a command says to fetch, skip that step and use `origin/<base>` as it is. A
@@ -93,10 +94,9 @@ plan file's path) and `earlier` (one line per redesign already approved on this 
 ## Nothing is set aside on your own judgment
 
 The owner's review starts with what the run did **not** fix. Append one line to `.claude/state/<ticket>/set-aside.md`
-the moment it happens. Only three kinds are yours to write:
+the moment it happens. Only these two kinds are yours to write:
 
 ```
-- [vote: follow-up] <the finding, one line> — <file:line> — why: the review vote sent it to the follow-up ticket (round <n>, <finding id>)
 - [vote: rejected] <the finding, one line> — <file:line> — why: the voters rejected it (round <n>, <finding id>)
 - [not run (unattended)] <the check> — <file:line> — why: <what it needs that this run can't have>
 ```
