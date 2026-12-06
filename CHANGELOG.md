@@ -6,6 +6,10 @@ installed version before an upgrade.
 
 ## 1.17.0-rc.1 — candidate, not released
 
+- Guided installation selects integration before reading its remote tree. Explicit `--integration-branch`,
+  answers and saved policy take priority over remote-default metadata; slash-containing branch names survive.
+  Existing install attempts cannot silently switch targets. Public guidance preserves both branch roles and
+  requires confirmed defects to be resolved instead of creating automatic follow-ups.
 - Preserve existing integration and production-release roles. `MAIN_BRANCH` remains the integration fact;
   `RELEASE_BRANCH` is explicit and defaults to `none`. Direct commit/push guards protect both configured targets.
   Release commands select the production role instead of inferring it from integration or remote-default metadata.

@@ -84,6 +84,48 @@ class Guided(TempDirs, unittest.TestCase):
         self.assertIn("statusline", asked)  # the one opt-in extra is asked like any choice-only pack
         self.assertNotIn("never-read", json.dumps(d))
 
+    def test_explicit_integration_precedes_remote_default_and_preserves_production(self):
+        git(self.top, "switch", "-q", "-c", "integration/next")
+        write(os.path.join(self.top, "docs", "open.md"), "# Notes\n\nOpen items live on ABC-42.\n")
+        git(self.top, "add", "docs/open.md")
+        git(self.top, "commit", "-q", "-m", "ABC-42: integration-only policy")
+        git(self.top, "push", "-q", "origin", "integration/next")
+        before = git(self.top, "rev-parse", "main")
+        out = os.path.join(self.tmp(), "draft.json")
+        rc, stdout, err = run(["draft", "--target", self.top, "--out", out,
+                               "--integration-branch", "integration/next"])
+        self.assertEqual(rc, 0, stdout + err)
+        with open(out, encoding="utf-8") as fh:
+            d = json.load(fh)
+        self.assertEqual(d["facts"]["MAIN_BRANCH"]["value"], "integration/next")
+        self.assertEqual(d["facts"]["OPEN_ITEMS_TICKET"]["value"], "ABC-42")
+        self.assertEqual(d["facts"]["RELEASE_BRANCH"]["value"], "none")
+        self.assertIn("origin/integration/next", d["notes"]["read_from"])
+        wt = d["notes"]["install_worktree"]
+        self.assertEqual(git(wt, "rev-parse", "HEAD"), git(self.top, "rev-parse", "origin/integration/next"))
+        self.assertEqual(git(self.top, "rev-parse", "main"), before)
+        self.assertEqual(git(self.top, "branch", "--show-current"), "integration/next")
+
+    def test_an_install_attempt_cannot_silently_change_integration_target(self):
+        self.draft()
+        git(self.top, "push", "-q", "origin", "main:refs/heads/integration")
+        with self.assertRaises(agent_kit.KitError):
+            agent_kit.draft(agent_kit.Kit(KIT), self.top, integration="integration")
+
+    def test_branch_selection_preserves_slashes_and_reuses_recorded_answers(self):
+        git(self.top, "push", "-q", "origin", "main:refs/heads/integration/next")
+        git(self.top, "remote", "set-head", "origin", "integration/next")
+        self.assertEqual(agent_kit.select_integration_branch(self.top), "integration/next")
+        answers = {"facts": {"MAIN_BRANCH": {"value": "integration/next", "source": "found"}}}
+        pf = agent_kit.preflight(agent_kit.Kit(KIT), self.top, answers)
+        branch = next(i for i in pf["items"] if i["check"] == "origin main branch")
+        self.assertEqual(branch["detail"], "origin/integration/next")
+        self.assertTrue(branch["ok"])
+        write(os.path.join(self.top, agent_kit.LOCK_PATH), json.dumps({
+            "files": {}, "answers": {"facts": {"MAIN_BRANCH": "integration/next"}}}))
+        git(self.top, "remote", "set-head", "origin", "main")
+        self.assertEqual(agent_kit.select_integration_branch(self.top), "integration/next")
+
     def test_draft_and_preflight_write_nothing_in_the_project(self):
         before, lane = snapshot(self.top), snapshot(self.lane)
         path, d = self.draft()

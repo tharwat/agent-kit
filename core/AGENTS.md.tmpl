@@ -87,7 +87,8 @@ Each skill is a separate invocation, not the whole pipeline; keep the ticket key
   using it. Report a missing capability; never invent a result.
 - **Claude-only features:** the Workflow tool, `AskUserQuestion` and subagent types don't exist in Codex. Ask the
   owner in chat, one question at a time, each option with a pro and a con. Claude hooks don't run under Codex, so
-  apply what they guard by hand: never commit or push to `<MAIN_BRANCH>`, never run a destructive command.
+  apply what they guard by hand: never commit or push directly to `<MAIN_BRANCH>` or configured `<RELEASE_BRANCH>`,
+  never run a destructive command.
 - **Task lists:** turn `TaskCreate` / `TaskList` steps into a session checklist, and carry every open item into
   handoffs.
 - **Session controls:** `/clear` and `/compact` are context steps, not shell commands. Tell the owner when a fresh

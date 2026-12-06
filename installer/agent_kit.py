@@ -2627,8 +2627,8 @@ def scan(kit, target):
     url = git_out(target, "remote", "get-url", "origin")
     default_branch = None
     ref = git_out(target, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
-    if ref:
-        default_branch = ref.rsplit("/", 1)[-1]
+    if ref and ref.startswith("refs/remotes/origin/"):
+        default_branch = ref[len("refs/remotes/origin/"):]
     current = git_out(target, "symbolic-ref", "--quiet", "--short", "HEAD")
     if not default_branch:
         for b in ("main", "master"):
@@ -3085,31 +3085,59 @@ def synthetic_marker(root):
     return name, hits[name]
 
 
-def draft(kit, target, fresh=False):
+def select_integration_branch(target, explicit=None, answers=None):
+    """Select integration before reading a remote tree; never select production from metadata."""
+    value = explicit or (answers or {}).get("facts", {}).get("MAIN_BRANCH")
+    if isinstance(value, dict):
+        value = value.get("value")
+    if not value:
+        lock = read_lock(target)
+        value = (lock or {}).get("answers", {}).get("facts", {}).get("MAIN_BRANCH")
+    if not value:
+        value = git_out(target, "config", "--get", f"branch.{INSTALL_BRANCH}.agentKitIntegration")
+    if not value:
+        upstream = git_out(target, "rev-parse", "--symbolic-full-name", f"{INSTALL_BRANCH}@{{upstream}}")
+        prefix = "refs/remotes/origin/"
+        value = upstream[len(prefix):] if upstream and upstream.startswith(prefix) else None
+    if not value:
+        ref = git_out(target, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+        prefix = "refs/remotes/origin/"
+        value = ref[len(prefix):] if ref and ref.startswith(prefix) else "main"
+    if (not isinstance(value, str) or value.startswith("-") or value == "HEAD" or
+            git_out(target, "check-ref-format", "refs/heads/" + value) is None):
+        raise KitError("invalid integration branch; supply the existing project branch name")
+    return value
+
+
+def draft(kit, target, fresh=False, integration=None):
     """Answers the installer can find in the project, each `{value, source, evidence}`.
 
     Tracked files (package scripts, docs, CLAUDE.md, settings.json) are read from origin/<main> in the install
     worktree, which this creates. Local-only files (.mcp.json, .env*, settings.local.json) and the lanes are read from
     the checkout. So the branch the checkout is on, and its uncommitted changes, never change the answers."""
     target = main_checkout(os.path.abspath(target))
-    ref = git_out(target, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    main_branch = select_integration_branch(target, integration)
+    saved_policy = read_lock(target) or git_out(target, "config", "--get",
+                                              f"branch.{INSTALL_BRANCH}.agentKitIntegration") or git_out(
+                                                  target, "rev-parse", "--symbolic-full-name",
+                                                  f"{INSTALL_BRANCH}@{{upstream}}")
     lanes_all = [w for w in worktrees(target)[1:] if w["branch"] != INSTALL_BRANCH]
     lane_parents = {os.path.dirname(w["path"]) for w in lanes_all}
     lane_dir = posix(os.path.relpath(next(iter(lane_parents)), target)) if len(lane_parents) == 1 else None
     try:
-        wt = install_worktree(target, ref.rsplit("/", 1)[-1] if ref else "main", lane_dir, fresh=fresh)
+        wt = install_worktree(target, main_branch, lane_dir, fresh=fresh)
     except KitError as exc:
         raise KitError(f"{exc}. Run preflight first: it lists what the install needs")
     sc = scan(kit, wt)
-    main_branch = sc["git"]["default_branch"] or "main"
     here = git_out(target, "symbolic-ref", "--quiet", "--short", "HEAD")
     found = {}
 
     def put(name, value, source, evidence):
         found[name] = {"value": value, "source": source, "evidence": evidence}
 
-    put("MAIN_BRANCH", main_branch, "found" if sc["git"]["default_branch"] else "default",
-        "origin's default branch" if sc["git"]["default_branch"] else "no origin HEAD; the kit default")
+    put("MAIN_BRANCH", main_branch, "found" if integration or saved_policy else "guess",
+        "explicit integration selection or recorded install policy" if integration or saved_policy else
+        "remote-default fallback; check against existing integration policy")
     prefix, branch_prefix, ev = ticket_prefix_evidence(target, main_branch)
     if prefix:
         put("TICKET_PREFIX", prefix, "found", ev)
@@ -3121,7 +3149,8 @@ def draft(kit, target, fresh=False):
     if repo:
         put("PROJECT_NAME", repo, "guess", f"the origin repository name ({repo}); use the name people call it")
     for name, value in sc["suggested_facts"].items():
-        put(name, value, "found", "read from the project (package scripts, config files, git)")
+        if name != "MAIN_BRANCH":
+            put(name, value, "found", "read from the project (package scripts, config files, git)")
     marker, where = synthetic_marker(wt)
     if marker:
         put("SYNTHETIC_MARKER", marker, "found", f"the test-data column in the schema: {', '.join(where[:3])}")
@@ -3245,7 +3274,7 @@ def draft(kit, target, fresh=False):
             "options": {"github": bool(sc["github"])}, "resolutions": {}, "notes": notes}
 
 
-def preflight(kit, target, answers=None):
+def preflight(kit, target, answers=None, integration=None):
     """Everything that would stop the install, before any question. Read-only."""
     target = main_checkout(os.path.abspath(target))
     items = []
@@ -3263,13 +3292,10 @@ def preflight(kit, target, answers=None):
     add("origin remote", bool(url), remote_host(url) or "a local path" if url else "no remote named origin",
         "create the GitHub repo and push: gh repo create <name> --private --source . --push (or git remote add "
         "origin <url>, then push). Reviews and the install worktree start from origin/<MAIN_BRANCH>")
-    ref = git_out(target, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
-    main_branch = (answers or {}).get("facts", {}).get("MAIN_BRANCH") or (ref.rsplit("/", 1)[-1] if ref else "main")
-    if isinstance(main_branch, dict):
-        main_branch = main_branch.get("value") or "main"
+    main_branch = select_integration_branch(target, integration, answers)
     has_main = git_out(target, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{main_branch}") is not None
     add("origin main branch", has_main, f"origin/{main_branch}",
-        f"push the main branch at least once (git push -u origin {main_branch}), then git fetch origin")
+        f"push the integration branch at least once (git push -u origin {main_branch}), then git fetch origin")
     here = git_out(target, "symbolic-ref", "--quiet", "--short", "HEAD")
     if here and here != main_branch:
         add("checkout branch", True, f"your checkout is on {here}: fine. The install reads origin/{main_branch}, so "
@@ -3280,7 +3306,8 @@ def preflight(kit, target, answers=None):
     attempt = earlier_attempt(target, main_branch)
     if attempt and attempt["finished"]:
         add("finished install worktree", True, f"{attempt['path']} (kit {attempt['kit_version'] or '?'}) already "
-            "landed on main. The next apply or upgrade parks it (renamed, never deleted) and starts from main; no "
+            f"landed on {main_branch}. The next apply or upgrade parks it (renamed, never deleted) and starts from "
+            f"{main_branch}; no "
             "question needed. The owner can remove the parked folder later with `git worktree remove <path>`",
             blocker=False)
     elif attempt:
@@ -3446,6 +3473,14 @@ def install_worktree(target, main_branch, worktree_dir=None, fresh=False):
     there as they do in the checkout."""
     top = main_checkout(os.path.abspath(target))
     attempt = earlier_attempt(top, main_branch)
+    recorded = git_out(top, "config", "--get", f"branch.{INSTALL_BRANCH}.agentKitIntegration")
+    if not recorded:
+        upstream = git_out(top, "rev-parse", "--symbolic-full-name", f"{INSTALL_BRANCH}@{{upstream}}")
+        prefix = "refs/remotes/origin/"
+        recorded = upstream[len(prefix):] if upstream and upstream.startswith(prefix) else None
+    if recorded and recorded != main_branch and not (attempt and fresh):
+        raise KitError(f"existing install branch targets {recorded}, not {main_branch}; preserve it and use "
+                       "draft --fresh to park its worktree before changing the integration target")
     if attempt and (fresh or attempt["finished"]):
         park_attempt(top, attempt)
     elif attempt:
@@ -3465,6 +3500,9 @@ def install_worktree(target, main_branch, worktree_dir=None, fresh=False):
     rc, _o, err = git_run(top, *args)
     if rc:
         raise KitError(f"git {' '.join(args)} failed: {err}")
+    rc, _o, err = git_run(top, "config", f"branch.{INSTALL_BRANCH}.agentKitIntegration", main_branch)
+    if rc:
+        raise KitError(f"could not record the install integration branch: {err}")
     link_env_files(top, os.path.realpath(path))
     return os.path.realpath(path)
 
@@ -3481,7 +3519,7 @@ def answer_fact(answers_path, name, default=None):
 
 GLOSSARY = [
     "**Pack:** an optional part of the kit (a stack, a workflow, an extra).",
-    "**Gate (G1–G7):** an action that always waits for the owner's yes (merging to main, production data, "
+    "**Gate (G1–G7):** an action requiring scoped owner authorization (integration/release merges, production data, "
     "destructive schema steps, weakening a safety check).",
     "**Worktree:** a second working folder of the same repo on its own branch. The install is built in one, so "
     "your folder is never written.",
@@ -3586,7 +3624,7 @@ def review_markdown(kit, top, wt, answers, pf, plan):
     out += ["", "## E. After you approve", "",
             f"1. The installer writes into `{wt}`, runs the kit's checks and your tests there, commits, pushes "
             f"`{INSTALL_BRANCH}` and opens a PR.",
-            "2. You merge the PR between tickets. Each lane picks the kit up from main: worktrees sync on their next "
+            "2. You merge the PR between tickets into the configured integration branch. Worktrees sync on their next "
             "prompt, and the checkout needs `git pull`."]
     for e in plan.env:
         out.append(f"3. Credential: set `{e['name']}` ({md_cell(e.get('purpose', ''))}).")
@@ -3605,8 +3643,7 @@ def review(kit, target, answers_path=None, out_path=None):
     An upgrade (the install worktree, made from origin/<main>, holds the lock) needs no answers file."""
     top = main_checkout(os.path.abspath(target))
     answers = load_json(answers_path, "answers") if answers_path else {}
-    ref = git_out(top, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
-    main_branch = answer_fact(answers_path, "MAIN_BRANCH", ref.rsplit("/", 1)[-1] if ref else "main")
+    main_branch = select_integration_branch(top, answers=answers)
     wt = install_worktree(top, main_branch, answer_fact(answers_path, "WORKTREE_DIR"))
     lock = read_lock(wt)
     if lock and not answers_path:
@@ -3645,6 +3682,8 @@ def main(argv=None):
         p.add_argument("--kit", default=DEFAULT_KIT, help="the kit root (default: this script's kit)")
         if name in ("plan", "apply", "upgrade", "preflight"):
             p.add_argument("--answers", help="answers.json or a draft (optional when a lock exists)")
+        if name in ("preflight", "draft"):
+            p.add_argument("--integration-branch", help="existing feature-integration branch; overrides remote default")
         if name in ("plan", "apply", "upgrade"):
             p.add_argument("--worktree", action="store_true",
                            help=f"--target is the real checkout; install into the {INSTALL_BRANCH} worktree")
@@ -3672,11 +3711,12 @@ def main(argv=None):
             print(json.dumps(scan(kit, args.target), indent=2))
             return 0
         if args.cmd == "preflight":
-            pf = preflight(kit, args.target, load_json(args.answers, "answers") if args.answers else None)
+            pf = preflight(kit, args.target, load_json(args.answers, "answers") if args.answers else None,
+                           args.integration_branch)
             print(json.dumps(pf, indent=2) if args.json else "\n".join(preflight_markdown(pf)))
             return 0 if pf["status"] == "READY" else 1
         if args.cmd == "draft":
-            d = draft(kit, args.target, fresh=args.fresh)
+            d = draft(kit, args.target, fresh=args.fresh, integration=args.integration_branch)
             out = os.path.abspath(args.out)
             write_file(os.path.dirname(out), os.path.basename(out), dump_json(d).encode("utf-8"), [])
             asks = sorted(n for n, v in d["facts"].items() if v["source"] == "ask")
@@ -3717,7 +3757,8 @@ def main(argv=None):
         target, local_from = args.target, None
         if getattr(args, "worktree", False):
             local_from = main_checkout(os.path.abspath(args.target))
-            target = install_worktree(local_from, answer_fact(args.answers, "MAIN_BRANCH", "main"),
+            target = install_worktree(local_from, select_integration_branch(local_from,
+                                      answers=load_json(args.answers, "answers") if args.answers else None),
                                       answer_fact(args.answers, "WORKTREE_DIR"))
             print(f"install worktree: {target} (branch {INSTALL_BRANCH}); the checkout {local_from} is not written")
         args.target = target

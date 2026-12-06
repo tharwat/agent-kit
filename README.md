@@ -24,8 +24,8 @@ folder and paste:
 > Read https://github.com/tharwat/agent-kit/blob/main/INSTALL.md and follow it for this project.
 
 **A new project** (an empty folder, or code that isn't in git or on GitHub yet):
-- The kit needs a git repo with a GitHub `origin` and a pushed `main`, because reviews and the install compare
-  against `origin/main`. If those are missing, the agent offers to set them up (`git init`, a first commit, a
+- The guided install needs a git repo and a pushed integration target (default `main`), because reviews and the
+  install compare against that branch. GitHub is needed for its hosted PR path. If these are missing, the agent offers to set them up (`git init`, a first commit, a
   private GitHub repo) and asks you first.
 - With no code yet, it asks what you'll build (language, framework, database, hosting) and proposes the packs from
   that.
@@ -72,7 +72,7 @@ Either way, you do three things: start it, approve **one review page**, and say 
    approve.**
 4. **Installs in its own git worktree,** on branch `agent-kit/install`. Your checkout and your other worktrees are
    never written. It runs the checks and your tests there, then opens the PR.
-5. **You merge between tickets.** Every lane then picks the kit up from `main`.
+5. **You merge between tickets.** Every lane then picks the kit up from the configured integration branch.
 
 It **never deletes anything**. A file it replaces is renamed `<file>.pre-agent-kit` and kept. Your own `CLAUDE.md`
 content is kept, and the kit's rules go in a separate `CLAUDE.kit.md` that `CLAUDE.md` imports.
@@ -90,13 +90,13 @@ Installation and deterministic fixture results do not establish generated applic
 
 ## After installing
 
-**Merge the install PR first,** then branch tickets from `main`.
+**Merge the install PR first,** then branch tickets from the configured integration target.
 
 **What was added to your repo:**
 
 | Path | What it is |
 |---|---|
-| `CLAUDE.md` | Your file. The kit adds a **Project facts** block (main branch, test command, log sink, ticket system…) and imports `CLAUDE.kit.md`. Your project rules go in its "Project rules" section |
+| `CLAUDE.md` | Your file. The kit adds a **Project facts** block (integration/release roles, test command, log sink, ticket system…) and imports `CLAUDE.kit.md`. Your project rules go in its "Project rules" section |
 | `CLAUDE.kit.md` | The kit's always-loaded rules. Don't edit it; upgrades replace it |
 | `AGENTS.md` | The same contract for Codex: links to the above, plus the safety rules restated so Codex sees them |
 | `.claude/commands/` | The workflow commands |
@@ -150,7 +150,7 @@ record of what was decided, built, reviewed and verified.
    open. It also writes a one-page **design page**: what exists today against what the change adds ("nothing" is
    an answer), where each fact a re-run needs is stored, how any open-ended work is closed, what an outside service
    was measured to do, and each file with its estimated lines. It writes no code.
-2. **`/operate`** builds against the contract on a feature branch cut from `main`: tests first, then code. It ends
+2. **`/operate`** builds against the contract on a feature branch from the configured integration target: tests first, then code. It ends
    with a self-review record tied to a fingerprint of the diff, so a later change to the diff is visible. It builds
    only what the design page adds, and stops when a file runs more than half again over its estimate.
 3. **`/post-op`** checks the finished work:
@@ -167,9 +167,10 @@ record of what was decided, built, reviewed and verified.
    unavailable or skipped review leaves completion blocked. No round counter decides when the work is clean.
 4. **`/peer-review`** (optional) freezes the diff, then has it reviewed by a zero-context second Claude and by Codex.
    Both reviews are bound to the frozen snapshot's hash.
-5. **`/discharge`** opens the PR to `main`, requires a passing `/verify`, and **uses your scoped authorization or asks before merging**. After
-   the merge it checks the deploy and logs, files anything left open on your open-items ticket, and closes the
-   ticket.
+5. **`/discharge`** opens the PR to the configured integration target, requires a passing `/verify`, and
+   **uses your scoped authorization or asks before merging**. It verifies the authorized delivery and closes the
+   ticket only after all confirmed defects are resolved. Follow-ups are never created automatically; the
+   open-items record holds only named defects the owner explicitly accepted.
 
 **Your decisions.** Agents decide everything except the seven Owner-Kept Gates below. Whenever a gate is reached,
 the command checks existing authorization and asks only when it is missing. Nothing else needs you unless a
@@ -190,7 +191,7 @@ review escalates to a real product decision.
 | `/test` | Finds test gaps in the change, writes the missing tests, runs the suite and proves each contract row |
 | `/investigate` | Finds and confirms a bug's root cause before the fix, then proves the fix |
 | `/pressure-test [<ticket> \| idea]` | Five council members attack and defend an idea (a business, a feature or a ticket), then one GO / RESHAPE / KILL verdict and the cheapest test before building. `/triage` offers it for new features |
-| `/release` | Go/no-go checklist for releasing `main` to production. Stops for your yes |
+| `/release` | Go/no-go checklist for the explicitly configured production release branch. Requires scoped G1 authorization |
 | `/handoff`, `/resume` | Save session state to `.claude/handoffs/latest.md` and restore it |
 | `/bteam` | A zero-context, review-only Claude reviewer of a frozen snapshot. Also designs the pre-code test contract |
 | `/codex-review` | The same, run by Codex in a read-only sandbox |
@@ -210,11 +211,11 @@ Installed with the kit and binding on Claude and Codex alike:
 - **A configured integration target** (default `main`) plus feature branches, preserving existing release policy.
   The legacy `MAIN_BRANCH` fact names integration; `RELEASE_BRANCH` records production separately, or `none`.
   Neither fact grants production access. Nothing is committed or pushed to either protected target directly;
-  `/discharge` merges through a PR. A project that wants more long-lived branches adapts the commands itself.
+  `/discharge` merges through a PR. Existing branch roles and restrictions are recorded during installation.
 - **Seven Owner-Kept Gates.** These need your explicit yes; an existing scoped authorization is reused:
   1. production builds and releases;
   2. production data writes;
-  3. merging to main;
+  3. merging to configured integration or release branches;
   4. admin overrides;
   5. destructive schema steps;
   6. making data client-readable;
@@ -233,7 +234,7 @@ Installed with the kit and binding on Claude and Codex alike:
 
 | Hook | From | Blocks |
 |---|---|---|
-| `block-main-branch.py` | core | `git commit` on `main`, any `git push` to `main` (forced or not), `gh pr merge --admin` |
+| `block-main-branch.py` | core | Direct commit/push to configured integration or release branches; `gh pr merge --admin` |
 | `block-destructive.py` | core | Deleting or discarding: `rm`, `rmdir`, `unlink`, `find -delete`, `git reset --hard`, `git clean`, `git branch -D`, force pushes, `git checkout -- <path>`, `git restore`, `git switch -f`, `git stash drop`, `git worktree remove --force`, and file deletes in `python -c` / `node -e` code. It parses the command, so `git -C x reset --hard`, `xargs rm`, `find -exec rm` and `bash -c "rm x"` are caught and `grep "rm -rf" docs/` isn't. Allowed: `git rm --cached`, `git restore --staged`, `git clean -n`, and `rm` inside the session scratch dir |
 | `guard-secrets.py` | core | Opening, printing or copying a secret file (`.env`, private keys, `.netrc`, a token-holding `.npmrc`, plus your globs in `docs/agent/secret-files.md`), a recursive `grep` / `rg` over a folder holding one unless it's excluded, `env` / `printenv` dumps, and writing a token or a password-bearing URL into a file or command. The message names the shape and line, never the value |
 | `guard-commit-message.py` | core | A `Co-Authored-By:` trailer or "Generated with" line in a commit, PR or issue text; on a ticket branch, a commit subject that doesn't start with `<TICKET>-<n>: ` |
@@ -242,7 +243,7 @@ Installed with the kit and binding on Claude and Codex alike:
 | `typecheck` | `typescript` | Runs the type checker after each edit and hands any type errors back to the agent to fix |
 | `block_main_repo_writes.py` | `worktrees` | Writes into the main checkout from a worktree session |
 | `notify-waiting.py` | `notify-telegram` | Nothing; pings your Telegram chat when a run waits on a permission prompt or sits idle (at most once per 10 minutes) |
-| `block-push-before-review.py` | `hardening` | Push to `main`, merges and migrations during a hardening run until its review passes |
+| `block-push-before-review.py` | `hardening` | Push to the configured integration branch, merges and migrations during a hardening run until its review passes |
 
 Hooks are guardrails, not a sandbox: a determined bypass (a script that deletes, an encoded command) gets past them.
 The written rules in `CLAUDE.kit.md` still bind. Codex has no hooks and relies on the written rules.
@@ -269,7 +270,7 @@ rules, commands, hooks and Project facts, and extend core commands through `.cla
 | `statusline` | A status line: model, branch, ticket and context-window use. A project `statusLine` already set is kept; as a project setting it overrides personal ones | |
 | `node-esm` | ESM and Node rules for code with no compiler; a dependency vulnerability audit in `/security` and `/release` | |
 | `notify-telegram` | Outcome notifications to one Telegram chat per project, plus a ping when a run waits on you (a permission prompt or idle). A failed send never fails a command | |
-| `worktrees` | Parallel sessions in git worktrees: safe sync to `main`, env-file links, a guard against writing to the main checkout | `/worktree` |
+| `worktrees` | Parallel sessions in git worktrees: sync to configured integration, env-file links, a guard against writing to the main checkout | `/worktree` |
 | `symphony` | Configured unattended queue, restricted runtime, independent review, recovery and local or GitHub PR delivery | `/unattended` |
 | `ticket-trains` | Plan a batch of independent tickets in one sitting, run them unattended (fresh sandboxed session per command, nothing live, nothing merged), and review each on return, starting with what the run set aside | `/ticket-train-create`, `/ticket-train-triage`, `/ticket-train-run`, `/ticket-train-report`, `/ticket-train-review`, `/ticket-train-status` |
 | `hardening` | Deep-security mode: required peer review per ticket and a release-wide edge-case analysis | `/hardening`, `/hardening-analysis` |
@@ -317,8 +318,8 @@ The installer is one stdlib Python script, and the agent drives it through these
 from a clone of this repo:
 
 ```
-python3 installer/agent_kit.py preflight --target <project>                           # every blocker, up front
-python3 installer/agent_kit.py draft     --target <project> --out answers.json        # answers found, with sources
+python3 installer/agent_kit.py preflight --target <project> --integration-branch <integration-branch>
+python3 installer/agent_kit.py draft --target <project> --integration-branch <integration-branch> --out answers.json
 python3 installer/agent_kit.py review    --target <project> --answers answers.json    # the one page; makes the worktree
 python3 installer/agent_kit.py apply     --target <project> --answers answers.json --worktree   # install there
 python3 installer/agent_kit.py verify    --target <install worktree>                  # run the installed checks

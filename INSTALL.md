@@ -46,8 +46,13 @@ Started inside one of the project's worktrees? The installer finds the main chec
 
 ## Step 1: Preflight
 
+Read the existing project branch/deployment policy first. Resolve the feature-integration target from that
+policy or recorded install answers; reuse an explicit decision without another question. Pass it to preflight
+and draft with `--integration-branch`. The remote default is a fallback to check, not proof of production intent.
+Keep existing release roles and access restrictions; set `RELEASE_BRANCH` to `none` when it is unconfigured.
+
 ```bash
-python3 <kit>/installer/agent_kit.py preflight --target <project>
+python3 <kit>/installer/agent_kit.py preflight --target <project> --integration-branch <integration-branch>
 ```
 
 It only reads. It reports:
@@ -74,8 +79,8 @@ For a fresh start, run `draft` with `--fresh`. It parks the old worktree and bra
 (renamed, never deleted). Don't read the parked folder before the owner approves the new page; in Step 4, reuse its
 hand work where it matches what they decided.
 
-**A finished install worktree** (preflight lists one when the `agent-kit/install` branch already landed on main):
-no question. The next `draft` parks it the same way and starts from main, so an upgrade never builds on the old
+**A finished install worktree** (the install branch already landed on the configured integration target):
+no question. The next `draft` parks it and starts from that target, so an upgrade never builds on the old
 branch. Other worktrees are never touched: when a lane already sits at the install path, the install goes next to it
 (`agent-kit-install-2`). Never move or commit a lane's work to make room.
 
@@ -83,11 +88,11 @@ Then do its **agent checks**: one read call through each MCP server it names (fo
 that isn't authorized is a blocker. **BLOCKED:** send the owner every blocker with its fix, in one message, and
 stop.
 
-**A new project** (the only blockers are no git repository, no `origin`, or no pushed main branch): offer to set it
+**A new project** (the only blockers are no git repository, no `origin`, or no pushed integration branch): offer to set it
 up, as one question with a pro and a con. With the owner's yes:
 1. `git init`, plus a `.gitignore` for the stack;
 2. a first commit of what is there;
-3. `gh repo create <name> --private --source . --push`, which creates the GitHub repo and pushes `main`. Creating a
+3. `gh repo create <name> --private --source . --push`, which creates the GitHub repo and pushes the chosen branch. Creating a
    repo is outward-facing: never do it without that yes.
 
 Then run `preflight` again. **If the lock file exists, this is an upgrade: go to "Upgrading" at the end.**
@@ -95,7 +100,7 @@ Then run `preflight` again. **If the lock file exists, this is an upgrade: go to
 ## Step 2: Draft the answers
 
 ```bash
-python3 <kit>/installer/agent_kit.py draft --target <project> --out <scratch>/answers.json
+python3 <kit>/installer/agent_kit.py draft --target <project> --integration-branch <integration-branch> --out <scratch>/answers.json
 ```
 
 `draft` creates the install worktree (branch `agent-kit/install`, from `origin/<MAIN_BRANCH>`) and reads the
@@ -143,8 +148,9 @@ Then do the judgment, writing your answers into the same file:
    workflow to raise it.
 8. **Requirements to flag on the page:**
    - `/discharge` needs an `origin` on GitHub with `gh` logged in. Without one, the owner merges PRs by hand.
-   - The kit assumes **one main branch plus feature branches**. If the scan lists `extra_long_lived_branches`
-     (`qa`, `develop`), say so: the owner adapts the commands for those.
+   - Preserve the existing integration/release roles and restrictions. `MAIN_BRANCH` names integration;
+     `RELEASE_BRANCH` records production separately and grants no production permission. Additional existing
+     branches do not require project-specific adapter programming. Record policy decisions and their source.
    - Facts you can't find and can't reasonably propose stay `ask`.
 
 ## Step 3: The review page. STOP for one approval.
