@@ -21,6 +21,10 @@ def stop_group(process):
                 os.killpg(process.pid, 0)
             except ProcessLookupError:
                 return
+            except PermissionError:
+                # Exiting groups can be temporarily unobservable on macOS. Keep waiting;
+                # permission denial never counts as proof of cleanup or skips forced termination.
+                pass
             time.sleep(0.02)
         os.killpg(process.pid, signal.SIGKILL)
     except subprocess.TimeoutExpired:
