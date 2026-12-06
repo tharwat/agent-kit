@@ -87,10 +87,10 @@ reference them by path.
 | S4 | Anything else normal use reaches |
 
 In a `/post-op` review round the class is a label derived from the voters' answers (post-op Step 1.5 round rule 2).
-S1–S4 findings are must-fix, and in the first round so is any real defect whose fix is small. Only the voters, never
-the author, send a bounded defect that normal use doesn't reach to the ticket's follow-up ticket, with their analysis. A finding with no wrong behaviour
-is a `nit`: not fixed, not filed. `/peer-review` still sorts its own findings by class: S1–S4 and anything
-`[introduced by this diff]` are fixed, and a pre-existing defect below S4 is `noted` for the open-items tracker.
+Every confirmed defect is repaired and verified in the same run, including discovered pre-existing bugs.
+Severity, origin, rarity and repair cost are labels, not permission to defer. A report with no wrong behaviour
+is a `nit`; a disproved claim has evidence. Neither post-op nor peer review automatically creates follow-up tickets.
+Fresh independent Codex review on final code is mandatory under both hosts. Optional peer review remains separate.
 
 ## 6. Owner-Kept Gates and Critical Systems
 
@@ -100,7 +100,7 @@ Defined once in `CLAUDE.kit.md`. Elsewhere, cite them by label only.
 |---|---|
 | G1 | Production builds and releases |
 | G2 | Writes to production data, except rows the agent created with `<SYNTHETIC_MARKER>` |
-| G3 | Merging to `<MAIN_BRANCH>`. An unattended run never merges; its tickets wait for the owner's review |
+| G3 | Merging to `<MAIN_BRANCH>`. Reuse an explicit scoped authorization already supplied; otherwise ask before merging |
 | G4 | Admin-override merges, or bypassing branch protection |
 | G5 | Destructive schema steps: DROP, final column removal, data deletion |
 | G6 | Making data readable by clients: policies, grants, public buckets |
@@ -150,7 +150,7 @@ A post-merge failure is fixed forward on a new ticket and alerts the owner.
   | `inventory.json` | The dependency inventory, built by `consensus-inventory.js` before code: section `Plan` (`values` readers and writers, `siblings`, `helpers`, `claims`, `lists`, `consensus`). A fix batch adds no section: it writes fix notes in `review-rounds.md`. `check-record.py --show inventory` prints the readable copy |
   | `self-review.md` | Contains `Fingerprint: <h>` and `Inventory: <inventory.json section>` (`Plan`), or `Inventory: Fix note <id>` for a fix batch |
   | `review-rounds.md` | One block per round (a `Panel:` line; findings `R<n>-<k>` with class, origin, disposition and why; a `Fixed:` line; an `Origins:` line; the round's `next`), the fix notes (`Fix note <id>: …`), plus any redesign note with its `Redesign size:` line |
-  | `post-op.md` | Contains `Fingerprint: <h>` and `Result: clean\|escalate` (`capped` was removed in 1.8.0). `clean` with a `⏭️ Skipped — Codex` review row means the gates passed and the review round was skipped |
+  | `post-op.md` | Contains `Fingerprint: <h>` and `Result: clean\|escalate` (`capped` was removed in 1.8.0). `clean` requires all gate rows and a completed independent review; `completion.json` binds the review and every finding disposition to the same fingerprint |
   | `self-review.diff`, `round-<n>.diff` | The saved diffs the fingerprints were taken from |
   | `upstream.txt` | Saved upstream for the fallback review path. Marked `restored` afterwards, never removed |
   | `.started-<kind>`, `.checked-<kind>`, `.cancelled-<kind>`, `.abandoned-<kind>` | Record-check markers (`check-record.py`): a command began, passed its record check, stopped early on purpose (`--cancel`), or was left unfinished for 24 h. Renamed between states, never deleted; a name already taken gets a `.<epoch-ms>` suffix. `/handoff`'s live in `.claude/state/` itself |
@@ -162,6 +162,11 @@ A post-merge failure is fixed forward on a new ticket and alerts the owner.
   `verdict: "not run"|"CLEAN"|"UNRESOLVED"`.
 - **Scratch.** Temporary files go in the session scratch directory when one exists, else
   `.claude/state/tmp/`. Never write to `/tmp`.
+- **Continuation:** execute authorized next steps through the requested outcome. Give a concise status update at
+  least every 60 seconds, naming any running dependency and whether the user must act. Before ending, state
+  `Finished`, `Waiting on you` or `Blocked externally`, with scope or the exact required action. Never imply
+  background work without an actual process. Reuse approvals already supplied; spent experiment budgets do not
+  block independent authorized implementation.
 - **Reports** end with `Owner action: none`, or the single action the owner must take now.
 
 ## 8. Writing rules for every kit file
@@ -185,7 +190,7 @@ A post-merge failure is fixed forward on a new ticket and alerts the owner.
 5. **Plain language.** Cut narrative. Keep every rule. Target at most 70% of the source's length.
 6. **Command frontmatter:** `description:` (one line) and `argument-hint:` where the command takes arguments.
 7. **Codex:** anything that needs a Claude-only feature (the Workflow tool, `AskUserQuestion`, hooks) says what
-   Codex does instead, and records skipped rows as `⏭️ Skipped — Codex`.
+   Codex does instead. Mandatory review never passes by recording a Codex skip.
 8. **Questions to the owner:** one at a time, plain language, every option with a pro and a con.
 
 ## 9. Packs (and core) as installable units
@@ -263,7 +268,7 @@ Rules for `pack.json`:
 - **`permissions`:** allow only read-only tools. Destructive commands go in `deny`.
 - **Dependency audit:** a stack pack adds a `## /security` section that runs its ecosystem's read-only audit
   (`npm audit --omit=dev`, `pip-audit`, `govulncheck ./...`, …), never the auto-fix form. A reachable critical or high
-  advisory in a runtime dependency is S2; the rest is `noted`. The node-esm and typescript packs are the model.
+  advisory in a runtime dependency is S2; all confirmed defects require repair. The node-esm and typescript packs are the model.
 - **Hook commands** always use `"$CLAUDE_PROJECT_DIR"/.claude/hooks/...`.
 
 **Hooks contract** (core and packs):

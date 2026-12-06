@@ -3,7 +3,7 @@
 // finders with no author context (3 Claude lens reviewers per area, plus Codex when post-op passes its model), with
 // no cap on findings → dedup in code, then one agent groups the reports by mechanism → 2 refuting verifiers per group
 // (+1 tie-breaker), who also answer the impact questions → the table in `outcome` sorts each real finding (fix now |
-// follow-up ticket | open class | nit) → events decide what comes next: clean | fix | redesign. In the sweep one event is
+// mechanism repair | nit) → events decide what comes next: clean | fix | redesign. In the sweep one event is
 // a shared cause: several findings that one change closes, named by the grouper and checked by two verifiers.
 // The author never votes. What it knows arrives as `witness` claims the voters check, and an objection to a result
 // comes back through `recheck`, where the voters decide again.
@@ -48,7 +48,7 @@ if (!BASE) return notRun('0/3', 'args.base is missing (post-op passes origin/<MA
 
 // The impact questions (post-op Step 1.5 round rule 2). The voters answer facts; `outcome` below applies the table.
 const IMPACT = [
-  'If the finding is real, answer the impact questions from the code, as facts. They decide whether it is fixed now or later, so do not shade them (post-op Step 1.5 round rule 2):',
+  'If the finding is real, answer the impact questions from the code, as facts. They determine severity and the repair mechanism, never whether a confirmed defect is left unresolved (post-op Step 1.5 round rule 2):',
   `- loss: the worst thing lost when it happens. "data" (data lost, corrupted, wrongly or irreversibly written, or shown to the wrong tenant); "security" (an access-control hole, a lock-out, a leaked secret, personal data in logs, injection or unsafe input, an unverified webhook); "person" (a person wrongly contacted or charged, or a legal or compliance breach); "critical" (a wrong result in ${CRITICAL}); "money" (money lost or mis-charged, and nothing above); "operator" (hand work for an operator or support, and nothing above); "appearance" (wrong text, layout or log line, and nothing else lost); "none" (no wrong behaviour at all: style, naming, a refactor, test polish, wording of a comment, unmeasured performance).`,
   '- bounded: true when each occurrence loses a small, known amount that can be put right; false when it can repeat or grow without anyone seeing it.',
   '- reach: what has to happen first. "normal" (an ordinary action, or an input production really sends); "unusual" (a valid but unusual input, order or timing); "one-failure" (one independent failure at the wrong moment: a crash, a timeout, an outage); "two-failures" (two or more independent things going wrong together); "dormant" (the path is live code, but it cannot go wrong as the project stands today: first someone would have to change a setting production does not use, edit a constant, or the data would have to grow far past what exists. Say in the evidence what would wake it).',
@@ -118,8 +118,8 @@ const CODEX_SCHEMA = {
 }
 
 // Only dispositions that can make a finding a repeat (round rule 4); a fixed finding that comes back is new. These
-// words must equal post-op's disposition words: matching is by leading word. `noted` is read from older records.
-const REPEATABLE = ['rejected', 'nit', 'follow-up', 'own ticket', 'open class', 'already decided', 'noted']
+// Words match post-op dispositions by leading word; old deferrals never suppress a confirmed defect.
+const REPEATABLE = ['rejected', 'nit', 'already decided']
 const lead = p => String(p.disposition || '').trim().toLowerCase()
 const priorRepeatable = PRIOR.filter(p => REPEATABLE.some(r => lead(p).startsWith(r)))
 const PRIOR_IDS = priorRepeatable.map((_, k) => `P${k + 1}`)
@@ -190,7 +190,7 @@ const relayPrompt = [
   `1. With your file tool, write the text between the BEGIN and END lines below to ${CX}-prompt.txt, exactly.`,
   `2. With your file tool, write this JSON to ${CX}-schema.json: ${JSON.stringify(CODEX_SCHEMA)}`,
   '3. Run this one command in the foreground, allowing at least 15 minutes. If your shell caps a foreground command lower, run it in the background and wait for the output file to stop changing:',
-  `   codex exec -m ${CODEX} --sandbox read-only -c 'mcp_servers={}' --output-schema ${CX}-schema.json -o ${CX}.json - < ${CX}-prompt.txt > /dev/null 2> ${CX}.stderr`,
+  `   codex --no-daemon exec --ignore-user-config --ignore-rules --ephemeral -m ${CODEX} --sandbox read-only -c 'mcp_servers={}' -c 'features.apps=false' -c 'features.plugins=false' -c 'features.hooks=false' -c 'features.multi_agent=false' -c 'features.computer_use=false' -c 'features.browser_use=false' -c 'features.browser_use_external=false' -c 'web_search="disabled"' --output-schema ${CX}-schema.json -o ${CX}.json - < ${CX}-prompt.txt > /dev/null 2> ${CX}.stderr`,
   `4. Read ${CX}.json. Return its findings unchanged, with unavailable set to "".`,
   `If the command is missing, exits nonzero, or ${CX}.json is absent or is not JSON of that shape, return an empty findings list and set unavailable to the actual error line (from ${CX}.stderr when there is one). Never return findings of your own.`,
   '----- BEGIN -----',
@@ -218,7 +218,7 @@ for (let ai = 0; ai < AREAS.length && !RECHECK.length; ai++) {
   if (back < 2) return notRun(`${back}/3 in ${AREAS[ai].name}`, `only ${back}/3 reviewers returned for area "${AREAS[ai].name}" — round did not run`)
 }
 const returned = reviews.filter(Boolean)
-// The round counts without Codex; the record says what happened to it.
+// Independent Codex review is mandatory; unavailable output prevents completion.
 const codexDown = !CODEX ? null : !relay ? 'the relay did not return' : text(relay.unavailable)
 const codexFindings = useCodex && relay && !codexDown ? relay.findings.map(f => ({ ...f, lens: 'codex' })) : []
 const codexNote = RECHECK.length ? 'not run (recheck)' : !CODEX ? 'not requested' : codexDown ? `unavailable — ${codexDown}` : `returned ${codexFindings.length}`
@@ -308,26 +308,12 @@ const quorum = (votes, key) => {
 }
 const statusKey = v => (v.real ? 'real' : 'not')
 const repeatKey = v => v.repeat_of || 'none'
-// Round rule 2, the table, applied to one vote. The first line that matches wins. Who a defect reaches decides, not
-// the size of its fix: a small fix is done now only in the sweep, which reads everything once. After it every fix is
-// new code another round must read, so a fix has to be serious or reached, and the rest goes to the follow-up ticket.
+// Every confirmed defect is repaired in this run. Impact controls severity and redesign, not deferral.
 const serious = v => ['data', 'security', 'person', 'critical'].includes(v.loss) || (v.loss === 'money' && !v.bounded)
-const outcome = v =>
-  v.loss === 'none' ? 'nit'
-  : v.open_class ? 'open'
-  : serious(v) || v.reach === 'normal' ? 'fix'
-  : v.reach === 'dormant' ? 'ticket'
-  : v.fix === 'small' && !LATER ? 'fix'
-  : 'ticket'
-const reason = v =>
-  v.loss === 'none' ? 'nothing wrong happens'
-  : v.open_class ? 'one more member of a class with no end'
-  : serious(v) ? `serious loss (${v.loss}${v.loss === 'money' ? ', no ceiling' : ''})`
-  : v.reach === 'normal' ? 'normal use reaches it'
-  : v.reach === 'dormant' ? 'it cannot go wrong as the project stands today'
-  : v.fix === 'small' && !LATER ? 'the fix is small, and this is the sweep'
-  : LATER ? 'bounded, not reached by normal use, and the sweep is over'
-  : 'remote, bounded, and costly to fix'
+const outcome = v => v.loss === 'none' ? 'nit' : v.open_class ? 'open' : 'fix'
+const reason = v => v.loss === 'none' ? 'nothing wrong happens'
+  : v.open_class ? 'the confirmed class needs a mechanism repair in this run'
+  : 'confirmed defect requires repair and verification in this run'
 // The label the record keeps (round rule 2): S1 data or money with no ceiling, S2 security or a person, S3 the
 // critical domain, S4 anything else normal use reaches, noted any other real defect.
 const SEV = ['S1', 'S2', 'S3', 'S4', 'noted', 'nit']
@@ -362,14 +348,14 @@ const judged = await pipeline(grouped, async (f, _orig, i) => {
   if (d.status !== 'real') return { ...base, status: d.status === 'not' ? 'rejected' : 'unverified', evidence: votes.map(v => v.evidence).join(' | ') }
   // A split on the outcome means fix now (round rule 2); a split on "is it a repeat" means it is not one.
   const out = d.outcome || 'fix'
-  const repeat = d.repeat && d.repeat !== 'none' ? d.repeat : null
+  const repeat = d.repeat && d.repeat !== 'none' && priorById[d.repeat] ? d.repeat : null
   const origin = quorum(yes, v => v.origin) || 'unclear'
   const mech = quorum(yes, v => v.mechanism_of || 'none')
   const sameMechanism = mech && mech !== 'none' ? mech : null
   // Round rule 10, the events that stop patching. Wrong text alone is just fixed, whichever event it would be.
   const textOnly = yes.every(v => v.loss === 'appearance')
   const stop = repeat ? null
-    : out === 'open' ? (yes.some(v => serious(v) || v.reach === 'normal') ? 'an open class that normal use or a serious loss reaches' : null)
+    : out === 'open' ? 'a confirmed class requires a mechanism repair'
     : out !== 'fix' ? null
     : textOnly ? null
     : sameMechanism ? `the same mechanism as a defect an earlier round fixed (${fixedById[sameMechanism]})`
@@ -436,7 +422,8 @@ log(`${live.length} real (${mustFix.length} fix now, ${redesign.length} stopped 
 return {
   ticket: A.ticket || null,
   round: ROUND,
-  round_ran: true,
+  round_ran: RECHECK.length > 0 || (!!CODEX && !codexDown),
+  reason: RECHECK.length || (CODEX && !codexDown) ? null : 'mandatory independent Codex review is unavailable',
   recheck: RECHECK.length > 0,
   base: `${BASE} (merge-base, working tree included)`,
   scope: LATER ? 'fix delta' : 'whole branch',
@@ -446,12 +433,12 @@ return {
   must_fix: mustFix,
   redesign,
   shared_causes: sharedCauses.map(c => ({ fact: c.fact, stored: c.stored, change: c.change, what: c.what, closes: c.at.map(refOf), evidence: c.evidence })),
-  tickets: live.filter(r => r.outcome === 'ticket'),
-  open_class: live.filter(r => r.outcome === 'open' && !r.stop),
+  tickets: [], // Retained as an empty compatibility field; confirmed defects are never filed automatically.
+  open_class: [], // Confirmed open classes are in redesign, never a passing known-limit list.
   nits: live.filter(r => r.outcome === 'nit'),
   origins,
   repeats: results.filter(r => r.status === 'real' && r.repeat_of),
   rejected: results.filter(r => r.status === 'rejected').map(r => ({ file: r.file, line: r.line, summary: r.summary, votes: r.votes, evidence: r.evidence })),
   unverified,
-  next,
+  next: RECHECK.length > 0 || (!!CODEX && !codexDown) ? next : null,
 }

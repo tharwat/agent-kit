@@ -1,0 +1,35 @@
+{
+  "$schema": "../../schemas/pack.schema.json",
+  "name": "symphony",
+  "version": "0.1.0",
+  "description": "Opt-in host integration library for durable local Symphony workflow recovery; requires a project-specific trusted adapter.",
+  "kind": "workflow",
+  "requires": [
+    "core"
+  ],
+  "conflicts": [],
+  "detect": {
+    "files": [],
+    "package_deps": [],
+    "ask": "Install the Symphony host integration library? It requires a trusted local adapter before it can run."
+  },
+  "facts": [],
+  "files": [
+    {
+      "src": "pack.md",
+      "dest": ".claude/packs/symphony.md"
+    },
+    {
+      "src": "scripts/workflow_symphony.py",
+      "dest": ".claude/scripts/workflow_symphony.py"
+    }
+  ],
+  "hooks": [],
+  "permissions": {
+    "allow": [],
+    "deny": []
+  },
+  "mcp": {},
+  "env": [],
+  "third_party": []
+}

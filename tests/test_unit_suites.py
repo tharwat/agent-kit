@@ -17,7 +17,7 @@ ENV = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
 
 
 def python_suite_dirs():
-    pats = ["core/hooks", "sync", "packs/_third_party", "packs/*/hooks", "packs/*/scripts", "packs/*/ci"]
+    pats = ["core/hooks", "core/scripts", "sync", "packs/_third_party", "packs/*/hooks", "packs/*/scripts", "packs/*/ci"]
     dirs = []
     for pat in pats:
         for d in sorted(glob.glob(os.path.join(KIT, pat))):

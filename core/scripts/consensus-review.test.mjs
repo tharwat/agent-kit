@@ -20,7 +20,7 @@ async function run(args, script) {
   const calls = [];
   const agent = async (prompt, opts) => {
     calls.push({ prompt, label: opts.label });
-    if (opts.label === "review:codex") return script.relay ?? null;
+    if (opts.label === "review:codex") return script.relay ?? { unavailable: "", findings: [] };
     if (opts.label === "group") return script.group ?? null;
     if (opts.label.startsWith("cause:")) return script.cause ? script.cause(opts.label) : null;
     if (opts.label.startsWith("review:")) {
@@ -33,7 +33,7 @@ async function run(args, script) {
   const parallel = fns => Promise.all(fns.map(f => f()));
   const pipeline = (items, fn) => Promise.all(items.map((x, i) => fn(x, x, i)));
   const out = await new AsyncFunction("args", "agent", "parallel", "pipeline", "phase", "log", body)(
-    args, agent, parallel, pipeline, () => {}, () => {});
+    { codexModel: "fixture", ...args }, agent, parallel, pipeline, () => {}, () => {});
   return { out, calls };
 }
 const one = label => (label === "review:correctness" ? [finding(1)] : []);
@@ -64,12 +64,12 @@ test("the table: what two agreeing voters make of a real finding", async () => {
     [{ loss: "money", bounded: false }, "must_fix", "S1"],
     [{ loss: "appearance", reach: "normal" }, "must_fix", "S4"],
     [{ fix: "small", reach: "two-failures" }, "must_fix", "noted"],
-    [{ fix: "small", reach: "dormant" }, "tickets", "noted"],
+    [{ fix: "small", reach: "dormant" }, "must_fix", "noted"],
     [{ loss: "person", reach: "dormant" }, "must_fix", "S2"],
-    [{ loss: "money", bounded: true }, "tickets", "noted"],
-    [{}, "tickets", "noted"],
+    [{ loss: "money", bounded: true }, "must_fix", "noted"],
+    [{}, "must_fix", "noted"],
     [{ loss: "none" }, "nits", "nit"],
-    [{ open_class: true }, "open_class", "noted"],
+    [{ open_class: true }, "redesign", "noted"],
     [{ open_class: true, reach: "normal" }, "redesign", "S4"],
   ];
   for (const [over, bucket, cls] of cases) {
@@ -79,38 +79,17 @@ test("the table: what two agreeing voters make of a real finding", async () => {
   }
 });
 
-test("after the sweep a small fix is not done now: only a serious or reached defect is", async () => {
-  const later = { base: "origin/main", round: 2, savedDiff: ".claude/state/T-1/round-1.diff" };
-  const small = await run(later, { reviews: one, votes: both({ fix: "small", reach: "unusual" }) });
-  assert.equal(small.out.must_fix.length, 0);
-  assert.equal(small.out.tickets.length, 1);
-  assert.match(small.out.tickets[0].why, /the sweep is over/);
-  assert.equal(small.out.next.action, "clean");
-  // A defect a fix wrote is an event only when it is fixed now.
-  const inFix = await run(later, { reviews: one, votes: both({ fix: "small", origin: "fix-introduced" }) });
-  assert.equal(inFix.out.tickets.length, 1);
-  assert.equal(inFix.out.next.action, "clean");
-  for (const over of [{ loss: "data" }, { reach: "normal" }]) {
-    const { out } = await run(later, { reviews: one, votes: both(over) });
-    assert.equal(out.must_fix.length, 1, JSON.stringify(over));
+test("later, dormant and pre-existing confirmed defects still require repair", async () => {
+  for (const over of [{fix:"small",reach:"unusual"},{reach:"dormant"},{origin:"pre-existing"},{loss:"money",bounded:true}]) {
+    const {out}=await run({base:"origin/main",round:2,savedDiff:"previous.diff"},{reviews:one,votes:both(over)});
+    assert.equal(out.must_fix.length,1); assert.equal(out.tickets.length,0); assert.equal(out.next.action,"fix");
   }
-  const dormant = await run({ base: "origin/main" }, { reviews: one, votes: both({ fix: "small", reach: "dormant" }) });
-  assert.equal(dormant.out.tickets[0].priority, "dormant");
-  assert.match(dormant.out.tickets[0].why, /as the project stands today/);
 });
 
-test("a deferred finding carries its analysis and a priority", async () => {
-  const { out } = await run({ base: "origin/main" }, { reviews: one, votes: both({ silent: true }) });
-  assert.equal(out.tickets[0].priority, "worth fixing");
-  assert.match(out.tickets[0].analysis, /loss operator · reach one-failure · silent · fix costly/);
-  assert.equal(out.next.action, "clean");
-});
-
-test("a split between fix now and later is fixed now", async () => {
-  const votes = (i, n) => (n === "a" ? vote({ reach: "normal" }) : n === "b" ? vote() : vote({ real: false }));
-  const { out } = await run({ base: "origin/main" }, { reviews: one, votes });
-  assert.equal(out.must_fix.length, 1);
-  assert.match(out.must_fix[0].why, /split/);
+test("a confirmed remote costly defect carries analysis and blocks clean", async () => {
+  const {out}=await run({base:"origin/main"},{reviews:one,votes:both({silent:true})});
+  assert.equal(out.must_fix.length,1); assert.match(out.must_fix[0].analysis,/loss operator/);
+  assert.equal(out.next.action,"fix"); assert.deepEqual(out.tickets,[]);
 });
 
 test("two voters who cannot confirm it reject it; one against one is unverified", async () => {
@@ -141,13 +120,13 @@ test("events: a defect in a fix, or in a mechanism already fixed, stops the patc
 });
 
 test("a repeat of an earlier decision is not new", async () => {
-  const prior = [{ finding: "R1-2: slow query", disposition: "follow-up ABC-9" }];
+  const prior = [{ finding: "R1-2: slow query", disposition: "rejected — independent trace disproved this report" }];
   const { out } = await run({ base: "origin/main", prior }, { reviews: one, votes: both({ repeat_of: "P1", reach: "normal" }) });
   assert.equal(out.repeats.length, 1);
   assert.equal(out.next.action, "clean");
 });
 
-test("Codex: its findings join the vote, and the round counts without it", async () => {
+test("Codex findings join the vote; unavailable independent review blocks completion", async () => {
   const relay = { unavailable: "", findings: [finding(1, { summary: "codex wording" }), finding(7)] };
   const withIt = await run({ base: "origin/main", codexModel: "m" }, { reviews: one, relay, votes: both({ fix: "small" }) });
   assert.equal(withIt.out.codex, "returned 2");
@@ -157,11 +136,14 @@ test("Codex: its findings join the vote, and the round counts without it", async
   assert.match(relayCall.prompt, /--sandbox read-only -c 'mcp_servers=\{\}'/);
 
   const down = await run({ base: "origin/main", codexModel: "m" }, { reviews: one, relay: { unavailable: "not logged in", findings: [] }, votes: both() });
-  assert.equal(down.out.round_ran, true);
+  assert.equal(down.out.round_ran, false);
+  assert.equal(down.out.next, null);
   assert.equal(down.out.codex, "unavailable — not logged in");
 
-  const off = await run({ base: "origin/main" }, { reviews: one, votes: both() });
+  const off = await run({ base: "origin/main", codexModel: null }, { reviews: one, votes: both() });
   assert.equal(off.out.codex, "not requested");
+  assert.equal(off.out.round_ran, false);
+  assert.equal(off.out.next, null);
   assert.ok(!off.calls.some(c => c.label === "review:codex"));
 });
 

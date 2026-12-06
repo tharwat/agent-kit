@@ -25,6 +25,7 @@ import { CHECKPOINT_KIND, readJson, summarize, triageGaps, updateFile, workflowO
 export const PHASES = Object.freeze(["operate", "post-op"]);
 export const RULES_FILE = ".claude/ticket-trains/run-rules.md";
 export const KIT_TOOLS = ".claude/scripts/kit-tools.mjs";
+export const RECORD_CHECK = ".claude/hooks/check-record.py";
 // The unattended redesign decision (run-rules.md, "Redesign"): without it every redesign would end in a stop.
 export const REDESIGN_PANEL = ".claude/workflows/redesign-panel.js";
 const SESSION_TIMEOUT_MS = Number(process.env.TRAIN_RUN_SESSION_TIMEOUT_MS) || 4 * 60 * 60_000;
@@ -147,7 +148,9 @@ export function problems(train, { claude = process.env.TRAIN_RUN_CLAUDE || "clau
   if (!existsSync(RULES_FILE)) out.push(`${RULES_FILE} is missing: reinstall the ticket-trains pack`);
   if (!existsSync(REDESIGN_PANEL)) out.push(`${REDESIGN_PANEL} is missing: reinstall the kit core`);
   // Only the kit's own /post-op record is checked with kit-tools; a project's own workflow never uses it.
-  if (workflowOf(state.rules).kind === "kit" && !existsSync(KIT_TOOLS)) out.push(`${KIT_TOOLS} is missing: reinstall the kit core`);
+  if (workflowOf(state.rules).kind === "kit") {
+    for (const file of [KIT_TOOLS, RECORD_CHECK]) if (!existsSync(file)) out.push(`${file} is missing: reinstall the kit core`);
+  }
   if (existsSync(`${path}.run.lock`)) out.push(`another run holds ${path}.run.lock (if none is running, rename the lock to ${path}.run.lock.stale-<date>)`);
   const v = spawnSync(claude, ["--version"], { encoding: "utf8" });
   if (v.status !== 0) out.push(`the claude CLI did not answer (${claude} --version)`);
@@ -358,6 +361,8 @@ function postOpRecord(key) {
 }
 
 function commitTicket(train, t, base, fingerprint) {
+  const record = spawnSync("python3", [RECORD_CHECK, "--kind", "post-op", "--ticket", t.key], { encoding: "utf8" });
+  if (record.status !== 0) return { error: `post-op completion evidence is incomplete: ${(record.stdout || record.stderr || "record checker unavailable").trim()}` };
   const changed = dirtyPaths();
   if (!changed.length) return { error: "post-op ended clean but the ticket changed nothing" };
   const tool = (args) => spawnSync("node", [KIT_TOOLS, ...args, "--base", `origin/${base}`], { encoding: "utf8" });
@@ -411,7 +416,7 @@ export function postOpVerdict(workflow, key, { before, report }) {
 // kind ("by design", "out of scope", "already decided", "pre-existing", "parked", …) is the session overruling the
 // ticket, its contract or the vote, and a written rule alone didn't stop that. So the runner checks the records, not
 // the session: such a finding turns the ticket into a question for the owner, never into a commit.
-const SET_ASIDE_ALLOWED = /^- \[(vote: follow-up|vote: rejected|not run \(unattended\))\]/i;
+const SET_ASIDE_ALLOWED = /^- \[(vote: rejected|not run \(unattended\))\]/i;
 // In review-rounds.md "pre-existing" also names where a defect came from (the `Origins:` line), and the vote still
 // decides those, so it is not read there; in set-aside.md every kind but the three above is the session's own call.
 const OWN_CALL = /\b(by design|already decided|needs[- ]owner|owner call|out of scope|parked)\b/i;

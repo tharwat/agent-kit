@@ -153,23 +153,22 @@ record of what was decided, built, reviewed and verified.
    - eight gates: observability, security, API contract, migration guard, copy compliance, docs, tests and mock
      fidelity;
    - a **consensus review round**: three reviewers with different lenses on every area of the change, plus Codex
-     when it is installed, with no cap on findings. Two verifiers try to refute each finding.
+     in a fresh independent session, with no cap on findings. Two verifiers try to refute each finding.
 
-   The verifiers, not the author, decide what happens to a real finding. They answer what is lost and to whom, what
-   has to happen first, whether anyone would notice, and what the fix costs. A serious loss and anything normal use
-   reaches is fixed on the ticket. The first round sweeps the whole change and also fixes anything with a small
-   fix. A later round checks only the fixes. Every other real defect goes into one follow-up ticket, with that
-   analysis attached, so a round that finds nothing serious ends the review. A defect inside a fix stops the
-   patching: you get a one-screen redesign note that must change the kind of solution and remove code. No round counter decides. It ends `clean` or `escalate`, never
-   with a fix no reviewer read.
+   Verifiers decide whether a report is a defect, using concrete failure scenarios and the code. Every
+   confirmed defect is repaired and verified in the same run, including discovered pre-existing bugs. Severity,
+   origin and repair cost do not authorize deferral. Later rounds check the fixes; a confirmed open class or a
+   defect introduced by a fix triggers a redesign. Independent Codex review is mandatory under both hosts;
+   unavailable or skipped review leaves completion blocked. No round counter decides when the work is clean.
 4. **`/peer-review`** (optional) freezes the diff, then has it reviewed by a zero-context second Claude and by Codex.
    Both reviews are bound to the frozen snapshot's hash.
-5. **`/discharge`** opens the PR to `main`, requires a passing `/verify`, and **asks for your yes before merging**. After
+5. **`/discharge`** opens the PR to `main`, requires a passing `/verify`, and **uses your scoped authorization or asks before merging**. After
    the merge it checks the deploy and logs, files anything left open on your open-items ticket, and closes the
    ticket.
 
 **Your decisions.** Agents decide everything except the seven Owner-Kept Gates below. Whenever a gate is reached,
-the command stops and asks you. Nothing else needs you, unless a review escalates.
+the command checks existing authorization and asks only when it is missing. Nothing else needs you unless a
+review escalates to a real product decision.
 
 **Between sessions,** run `/handoff` before a compact or when you stop, and `/resume` when you start again.
 
@@ -205,7 +204,7 @@ Installed with the kit and binding on Claude and Codex alike:
 
 - **One long-lived branch (`main`)** plus feature branches. Nothing is committed or pushed to `main` directly;
   `/discharge` merges through a PR. A project that wants more long-lived branches adapts the commands itself.
-- **Seven Owner-Kept Gates.** These always need your explicit yes at the time:
+- **Seven Owner-Kept Gates.** These need your explicit yes; an existing scoped authorization is reused:
   1. production builds and releases;
   2. production data writes;
   3. merging to main;
@@ -263,6 +262,7 @@ rules, commands, hooks and Project facts, and extend core commands through `.cla
 | `node-esm` | ESM and Node rules for code with no compiler; a dependency vulnerability audit in `/security` and `/release` | |
 | `notify-telegram` | Outcome notifications to one Telegram chat per project, plus a ping when a run waits on you (a permission prompt or idle). A failed send never fails a command | |
 | `worktrees` | Parallel sessions in git worktrees: safe sync to `main`, env-file links, a guard against writing to the main checkout | `/worktree` |
+| `symphony` | Durable local recovery host library; requires a trusted project adapter for isolation, review and authorized delivery | Host library only; starts no service |
 | `ticket-trains` | Plan a batch of independent tickets in one sitting, run them unattended (fresh sandboxed session per command, nothing live, nothing merged), and review each on return, starting with what the run set aside | `/ticket-train-create`, `/ticket-train-triage`, `/ticket-train-run`, `/ticket-train-report`, `/ticket-train-review`, `/ticket-train-status` |
 | `hardening` | Deep-security mode: required peer review per ticket and a release-wide edge-case analysis | `/hardening`, `/hardening-analysis` |
 | `turnstile` | Cloudflare Turnstile bot protection for sign-up, login, OTP and other public forms: Cloudflare's setup skill, plus server-side token checks in `/triage`, `/security` and `/verify`. Works on any host | |
@@ -279,6 +279,11 @@ python3 .github/scripts/make_skill_links.py
 
 To keep a command Claude-only, list it in `.agents/claude-only.txt`. CI (`skill-link-check.yml`) fails if a wrapper
 is missing, stale or hand-copied, if `AGENTS.md` drifts from the rules it restates, or if the word budget is exceeded.
+
+The optional **symphony** pack installs a durable host integration library. It requires a trusted local project
+adapter for isolation, independent review and authorized effects; installation starts no agent or service. See
+[packs/symphony/pack.md](packs/symphony/pack.md) for the contract and current limits. All workflows continue
+already authorized steps, provide progress at least every 60 seconds and end with an explicit work status.
 
 ## Upgrading
 

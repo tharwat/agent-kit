@@ -29,7 +29,8 @@ normally. Don't ask for it and don't run it to satisfy this command. The one exc
 - **The PR base is always `<MAIN_BRANCH>`.** Verify it before merging.
 - **Never push or commit to `<MAIN_BRANCH>` directly, and never force-push anything.**
 - **No admin override.** Bypassing branch protection is Owner-Kept Gate G4.
-- **No merge without the owner's explicit yes** (G3), every time. An unattended run never runs `/discharge`.
+- **No merge without the owner's explicit yes** (G3), within the authorized scope. Reuse an explicit authorization already supplied in this session;
+  ask only if this merge is outside it. Unattended delivery requires an explicit scoped authorization.
 
 ---
 
@@ -74,11 +75,14 @@ git status --short
 Read `.claude/state/<ticket>/post-op.md`. It must hold `Result: clean` (or `escalate` with the owner's answer
 **ship with these named defects** recorded), and its Code review row must be `✅ Clear`, `✅ N found, N resolved`,
 `✅ Accepted by owner`,
-`⏭️ Skipped — Codex` or `⏭️ Skipped — no reviewable change` (docs-only branch; its `Fingerprint: none (no
+`⏭️ Skipped — no reviewable change` (docs-only branch; its `Fingerprint: none (no
 reviewable change)` is handled by the empty-diff case in 0.2). `⚠️ Escalated`, `⚠️ N open`, `⚠️ Not run` or a missing file → **stop**: `/post-op` hasn't
 passed. `Result: capped` is from a kit before 1.8.0, when fixes after the last round shipped unreviewed → **stop**:
 re-run `/post-op`, whose rounds now continue until the code is clean or the owner decides. `/discharge` never runs the
 gates for you.
+
+Run `python3 .claude/hooks/check-record.py --kind post-op --ticket <ticket>` as well. A missing gate,
+unavailable independent review, stale review fingerprint or unresolved finding blocks delivery.
 
 ### 0.2 Covered check
 
@@ -104,7 +108,6 @@ const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
 if (!Array.isArray(d.findings)) throw new Error("no findings list");
 const ok = (x) => x !== null && typeof x === "object" && (
   ["REJECTED", "ALREADY-RESOLVED"].includes(x.status) ||
-  (x.status === "NOTED" && x.class === "noted") ||
   (["VERIFIED", "NEEDS-OWNER"].includes(x.status) && x.resolved === true));
 const bad = d.findings.filter((x) => !ok(x));
 bad.forEach((x) => console.log("open:", x && x.id, x && x.class, x && x.status));
@@ -113,8 +116,7 @@ process.exit(bad.length || !["CLEAN", "not run"].includes(d.verdict) ? 1 : 0);
 ' .claude/state/<ticket>/peer-review.json
 ```
 
-It's an allow-list. A finding passes only when its status is exactly `REJECTED` or `ALREADY-RESOLVED`; or `NOTED`
-with class exactly `noted` (a must-fix class marked noted blocks); or `VERIFIED` / `NEEDS-OWNER` with
+It's an allow-list. A finding passes only when its status is exactly `REJECTED` or `ALREADY-RESOLVED`; or `VERIFIED` / `NEEDS-OWNER` with
 `resolved: true`. Anything else blocks: a misspelling, other capitalisation, a missing status.
 
 - **No file** → check the ticket's comments (from **get**) for a `PEER_REVIEW:` record from an earlier session. None
@@ -169,7 +171,8 @@ Packs may add checks here: see the section for this command in each installed `.
 
 ## Step 3: The owner's yes, then merge
 
-**G3.** Ask the owner one question:
+**G3.** Check the recorded authorization first. If it explicitly covers this merge and remains applicable,
+record its source and continue without asking again. Otherwise ask the owner one question:
 
 > Merge PR #<N> (`<ticket>`: <title>) into `<MAIN_BRANCH>`? Verify: <result>. Post-op: <result>. Peer review:
 > <result>.
@@ -235,11 +238,9 @@ git branch -d <branch>
    `Open items (PR #`.
 2. A record for **this** PR exists → already filed. Go to 4.4.
 3. Otherwise collect items from comments after the latest earlier `Open items` record (all comments if none):
-   every `noted` item in a `Review round` record, every item in a `Noted for the tracker` comment, and every defect
-   the owner accepted by name in an escalation answer (tagged `accepted by owner`). Never a `must-fix` or a `nit`:
-   a must-fix is fixed on its ticket, and a finding the review's vote deferred is already in the follow-up ticket (post-op
-   Step 1.5 round rules 2 and 11). List an item found more than
-   once only once.
+   only defects the owner explicitly accepted by name in an escalation answer (tagged `accepted by owner`).
+   Every other confirmed defect is repaired and verified before this step. A legacy `noted` or follow-up
+   disposition is not closure (post-op Step 1.5 round rules 2 and 11). Deduplicate the accepted items.
 4. Items found → ticket op **comment** `<OPEN_ITEMS_TICKET>` with one comment:
    `## <ticket> — <title> (closed <date>; round records <comment ids>)`, then one numbered item each with
    **where** (`file:line` or function), **effect** (what happens, to whom), **why left open** (class, origin, or
@@ -284,7 +285,7 @@ Post-merge:  ✅ deploy live, log line seen | ❌ <failure> → fix-forward <key
 Open items:  <OPEN_ITEMS_TICKET> comment <id> | none | not filed — <error>
 Cleanup:     local branch deleted | kept: <reason> · ticket closed | left open: <reason>
 Post-op:     <Result> · fingerprint covered
-Code review: ✅ Clear | ✅ N found, N resolved | ⏭️ Skipped — Codex · <R> rounds
+Code review: ✅ Clear | ✅ N found, N resolved · <R> rounds
 Peer review: not run | CLEAN <hash> | STALE <hash> | UNRESOLVED — blocked
 Owner action: none | <the one action>
 Context: ready to /clear

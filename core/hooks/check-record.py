@@ -28,7 +28,7 @@
 |          |                                     | (see INVENTORY below). A fix batch names its fix notes instead: |
 |          |                                     | `Inventory: Fix note <id>`, written in review-rounds.md         |
 | post-op  | .claude/state/<T>/post-op.md        | `Fingerprint: <64-hex or none (no reviewable change)>` and      |
-|          |                                     | `Result: clean or escalate` (`capped` is gone since 1.8.0)      |
+|          | + completion.json                   | all gate rows, matching independent review and every prior finding disposition |
 | handoff  | .claude/handoffs/latest.md          | written after the start, with the `## Git state` / `Branch:` block |
 
 The two JSON records are fill-in forms: the check asks only whether each box is filled, never how a note was
@@ -546,6 +546,87 @@ def cmd_show(project, kind, ticket):
     return 0
 
 
+def completion_problems(project, ticket, text, fingerprint, result):
+    """Structural evidence check; worker-authored records are not a trust boundary."""
+    out = []
+    required = {"Self-red-team", "Contract audit", "Observability", "Security", "API Contract",
+                "Migration Guard", "Compliance", "Docs Update", "Test", "Mock Fidelity", "Code review"}
+    rows = {}
+    for line in text.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if line.lstrip().startswith("|") and len(cells) >= 3 and cells[0] in required:
+            if cells[0] in rows:
+                out.append("post-op.md has a duplicate gate: " + cells[0])
+            rows[cells[0]] = cells[1:]
+    docs_only = fingerprint == "none (no reviewable change)"
+    for gate in sorted(required):
+        cells = rows.get(gate)
+        if not cells:
+            out.append("post-op.md is missing gate: " + gate)
+            continue
+        status, evidence = cells[0], " ".join(cells[1:]).strip()
+        if "Skipped" in status:
+            allowed = gate in {"API Contract", "Migration Guard", "Compliance", "Docs Update", "Mock Fidelity"}
+            allowed = allowed or (docs_only and gate in {"Self-red-team", "Contract audit", "Code review"})
+            passed = allowed and "Codex" not in status and bool(evidence)
+        else:
+            passed = status in {"✅ Pass", "✅ Updated"}
+            if gate == "Self-red-team":
+                passed = status == "✅ Ran"
+            elif gate == "Contract audit":
+                counts = re.fullmatch(r"✅ ([0-9]+)/([0-9]+) rows", status)
+                passed = bool(counts and int(counts[1]) > 0 and counts[1] == counts[2])
+            elif gate == "Code review":
+                counts = re.fullmatch(r"✅ ([0-9]+) found, ([0-9]+) resolved", status)
+                passed = (status == "✅ Clear" or bool(counts and counts[1] == counts[2]) or
+                          (status == "✅ Accepted by owner" and result == "escalate"))
+        if not passed or not evidence:
+            out.append("post-op.md gate has no passing result and evidence: " + gate)
+    data, _ = load_json(project, ticket, "completion.json", out)
+    if not isinstance(data, dict):
+        return out
+    if data.get("fingerprint") != fingerprint:
+        out.append("completion.json fingerprint does not match post-op.md")
+    review = data.get("review")
+    if not isinstance(review, dict):
+        out.append("completion.json has no independent review")
+    elif docs_only:
+        if review.get("status") != "not_required":
+            out.append("completion.json docs-only review must say not_required")
+    elif (review.get("status") != "complete" or review.get("independent") is not True or
+          review.get("fingerprint") != fingerprint or not filled(review.get("evidence"))):
+        out.append("completion.json independent review is missing, unavailable or stale")
+    findings = data.get("findings")
+    if not isinstance(findings, list):
+        out.append("completion.json needs every finding's final disposition")
+        return out
+    ids = set()
+    for item in findings:
+        if not isinstance(item, dict) or not filled(item.get("id")):
+            out.append("completion.json finding has no id")
+            continue
+        identity = item["id"]
+        if identity in ids:
+            out.append("completion.json has a duplicate finding: " + identity)
+        ids.add(identity)
+        status = item.get("status")
+        accepted = (status == "accepted_by_owner" and result == "escalate" and
+                    filled(data.get("owner_acceptance")))
+        if (status not in ("resolved", "not_a_defect") and not accepted) or not filled(item.get("evidence")):
+            out.append("completion.json has an unresolved finding: " + identity)
+    rounds = os.path.join(os.path.dirname(record_path(project, "post-op", ticket)), "review-rounds.md")
+    try:
+        with open(rounds, encoding="utf-8") as stream:
+            prior = set(re.findall(r"\bR[0-9]+-[0-9]+\b", stream.read()))
+    except FileNotFoundError:
+        prior = set()
+    if prior - ids:
+        out.append("completion.json omits prior findings: " + ", ".join(sorted(prior - ids)))
+    if result == "escalate" and not filled(data.get("owner_acceptance")):
+        out.append("completion.json escalate needs the owner's explicit named acceptance")
+    return out
+
+
 def problems(project, kind, ticket, started=None, fp_before=None):
     """What's missing from the record, as a list of short reasons. Empty means complete."""
     path = record_path(project, kind, ticket)
@@ -581,6 +662,10 @@ def problems(project, kind, ticket, started=None, fp_before=None):
         if not results or not POSTOP_RESULT_RE.match(results[-1].strip()):
             out.append("%s: its last `Result:` line isn't `Result: clean` or `escalate` (there is no `capped` end "
                        "state: post-op round rule 6)" % shown)
+        fp_match = POSTOP_FP_RE.match(fps[-1].strip()) if fps else None
+        result_match = POSTOP_RESULT_RE.match(results[-1].strip()) if results else None
+        out.extend(completion_problems(project, ticket, text, fp_match.group(1) if fp_match else None,
+                                       result_match.group(1) if result_match else None))
     elif kind == "handoff":
         section = text.split("## Git state", 1)[1].split("\n## ", 1)[0] if "## Git state" in text else ""
         if not HANDOFF_BRANCH_RE.search(section):
@@ -683,8 +768,9 @@ def cmd_stop(event):
         suffix = "" if ticket is None else " --ticket " + ticket
         messages.append(
             "/%s%s started but its record is incomplete: %s. If the command is finished, complete the record and "
-            "run `python3 .claude/hooks/check-record.py --kind %s%s`. If it is waiting (a background review, the "
-            "owner's answer), just say so and stop: this reminder won't repeat. If it stopped early on purpose, run "
+            "run `python3 .claude/hooks/check-record.py --kind %s%s`. Continue authorized executable work. If a tool "
+            "is running, name it and collect its result. If blocked on the owner, state Waiting on you and the exact "
+            "action needed; this reminder won't repeat. If it stopped early on purpose, run "
             "`python3 .claude/hooks/check-record.py --cancel %s%s`. Never write a record you haven't earned."
             % (kind, "" if ticket is None else " for " + ticket, "; ".join(found), kind, suffix, kind, suffix))
     if messages:

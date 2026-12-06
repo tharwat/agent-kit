@@ -40,6 +40,11 @@ const out = (ok, text) => { console.log(JSON.stringify({ type: "system", subtype
   console.log(JSON.stringify({ type: "result", subtype: ok ? "success" : "error_during_execution", is_error: !ok, result: text,
     session_id: "sess-1", usage: { input_tokens: 10, output_tokens: 5 }, total_cost_usd: 0.01 })); };
 fs.mkdirSync(dir, { recursive: true });
+function clean(h) {
+  const gates = ["Self-red-team", "Contract audit", "Observability", "Security", "API Contract", "Migration Guard", "Compliance", "Docs Update", "Test", "Mock Fidelity", "Code review"];
+  fs.writeFileSync(dir + "/post-op.md", gates.map(g => "| " + g + " | " + (g === "Self-red-team" ? "✅ Ran" : g === "Contract audit" ? "✅ 1/1 rows" : g === "Code review" ? "✅ Clear" : "✅ Pass") + " | fixture host evidence |\\n").join("") + "Fingerprint: " + h + "\\nResult: clean\\n");
+  fs.writeFileSync(dir + "/completion.json", JSON.stringify({fingerprint:h, review: h.startsWith("none") ? {status:"not_required"} : {status:"complete",independent:true,fingerprint:h,evidence:"fixture independent review completed"}, findings:[]}));
+}
 let msg = "done";
 if (action === "project-clean") { msg = "POST-OP REPORT\\n[clean]:  ✅ All gates clean — READY TO SHIP."; }
 else if (action === "project-incomplete") { msg = "POST-OP REPORT\\n[issues]: ⚠️ 2 unresolved — post-op is INCOMPLETE"; }
@@ -57,7 +62,7 @@ else if (action === "edit-new") {
   fs.writeFileSync("new-" + ticket + ".test.js", "test\\n");
   cp.execFileSync("git", ["add", "-N", "new-" + ticket + ".test.js"]);
   fs.appendFileSync(dir + "/set-aside.md", "- [not run (unattended)] live check of GET / — app.js:1 — why: needs the live service\\n"
-    + "- [vote: follow-up] round 1 G3 slow list — app.js:1 — why: the vote sent it to the follow-up ticket, out of scope here\\n");
+);
 } else if (action === "edit-by-design") {
   fs.appendFileSync("app.js", "// change for " + ticket + "\\n");
   fs.appendFileSync(dir + "/set-aside.md", "- [by design] a silenced thread goes to Human — app.js:1 — why: D6, owner should confirm\\n");
@@ -69,10 +74,13 @@ else if (action === "edit-new") {
   fs.writeFileSync(dir + "/review-rounds.md", "## Round 1\\nOrigins: first-draft 2 · fix-introduced 0 · pre-existing 1 · not a defect 0\\n- G1 retry storm — app.js:1 — fix now, fixed\\n");
 } else if (action === "clean") {
   const h = cp.execFileSync("node", [".claude/scripts/kit-tools.mjs", "fingerprint", "--base", "origin/main"], { encoding: "utf8" }).trim();
-  fs.writeFileSync(dir + "/post-op.md", "# post-op\\nFingerprint: " + h + "\\nResult: clean\\n");
-} else if (action === "clean-then-edit") {
+  clean(h);
+} else if (action === "bare-clean") {
   const h = cp.execFileSync("node", [".claude/scripts/kit-tools.mjs", "fingerprint", "--base", "origin/main"], { encoding: "utf8" }).trim();
   fs.writeFileSync(dir + "/post-op.md", "Fingerprint: " + h + "\\nResult: clean\\n");
+} else if (action === "clean-then-edit") {
+  const h = cp.execFileSync("node", [".claude/scripts/kit-tools.mjs", "fingerprint", "--base", "origin/main"], { encoding: "utf8" }).trim();
+  clean(h);
   fs.appendFileSync("app.js", "// unreviewed\\n");
 } else if (action === "stop") {
   fs.appendFileSync("app.js", "// half done " + ticket + "\\n");
@@ -87,7 +95,7 @@ else if (action === "edit-new") {
   fs.mkdirSync("docs", { recursive: true });
   fs.writeFileSync("docs/guide.md", "# guide\\n");
 } else if (action === "clean-docs") {
-  fs.writeFileSync(dir + "/post-op.md", "Fingerprint: none (no reviewable change)\\nResult: clean\\n");
+  clean("none (no reviewable change)");
 } else if (action === "maxturns") { out(false, "max turns"); console.log(JSON.stringify({ type: "result", subtype: "error_max_turns", is_error: true, result: "max turns", session_id: "s" })); process.exit(1);
 } else if (action === "sleep") {
   fs.appendFileSync("app.js", "// working " + ticket + "\\n");
@@ -159,6 +167,8 @@ function repo({ tickets = [ticket("ABC-1")], plan = {}, workflow } = {}) {
   git(work, "checkout", "-q", "-b", "main");
   mkdirSync(join(work, ".claude/scripts"), { recursive: true });
   mkdirSync(join(work, ".claude/ticket-trains"), { recursive: true });
+  mkdirSync(join(work, ".claude/hooks"), { recursive: true });
+  for (const file of ["check-record.py", "kit_facts.py"]) copyFileSync(join(KIT, "core/hooks", file), join(work, ".claude/hooks", file));
   copyFileSync(join(KIT, "core/scripts/kit-tools.mjs"), join(work, ".claude/scripts/kit-tools.mjs"));
   copyFileSync(join(HERE, "train-state.mjs"), join(work, ".claude/scripts/train-state.mjs"));
   copyFileSync(join(HERE, "train-run.mjs"), join(work, ".claude/scripts/train-run.mjs"));
@@ -522,4 +532,12 @@ test("a project's own workflow doesn't need the kit's helper; the kit workflow d
   spawnSync("git", ["mv", ".claude/scripts/kit-tools.mjs", ".claude/scripts/kit-tools.mjs.pre-agent-kit"], { cwd: k.work });
   git(k.work, "commit", "-q", "-m", "no kit helper");
   assert.match(JSON.parse(runner(k, "check", "night").stdout).problems.join("\n"), /kit-tools\.mjs is missing/);
+});
+
+test("a bare clean narrative is never committed as finished kit work", () => {
+  const r = repo({ plan: { "/operate": "edit", "/post-op": "bare-clean" } });
+  const result = runner(r, "run", "night");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(state(r).queue[0].state, "blocked");
+  assert.match(state(r).queue[0].reason, /completion evidence is incomplete/);
 });

@@ -118,15 +118,14 @@ docs. Then give it a status:
 | Status | Meaning |
 |---|---|
 | `VERIFIED` | Real, with `file:line` evidence; survived the prior-art gate. Labelled `[introduced by this diff]` or `[pre-existing]` |
-| `NOTED` | Verified, `[pre-existing]` and below the bar (class `noted`) |
+| `NOTED` | Legacy unresolved defect; reopen as `VERIFIED`, never auto-resolve |
 | `REJECTED` | Disproved, with the evidence |
 | `ALREADY-RESOLVED` | Already guarded, or an earlier documented decision. Cite where |
 | `NEEDS-OWNER` | A product, safety-limit or destructive-operation decision that reading code can't settle |
 
-Give every verified finding a class and an origin (post-op Step 1.5 round rule 2). S1–S4 is must-fix. A real
-defect `[introduced by this diff]` is must-fix at any class: give it class `S4` if no other class fits, and status
-`VERIFIED`. Only a `[pre-existing]` defect below the bar is `NOTED`. A finding with no wrong behaviour (style,
-naming, polish) is an `OBSERVATION`.
+Give every verified finding a class and origin (post-op Step 1.5 round rule 2). Every confirmed defect,
+including a pre-existing one, is repaired and verified in this run. Severity and origin are descriptive;
+neither authorizes deferral. A finding with no wrong behaviour is an `OBSERVATION`.
 Merge the same root cause across engines and mark it "both".
 
 ## Step 4: Combined table
@@ -139,15 +138,15 @@ Codex:  <CLEAN | FINDINGS (N) | UNAVAILABLE — why>  (<model>)
 | ID | Finding | Class | Engine | Evidence | Status | Disposition |
 |----|---------|-------|--------|----------|--------|-------------|
 | F1 | ...     | S2    | both   | file:line shows … | VERIFIED | Fix |
-| F2 | ...     | noted | Codex  | file:line shows … | NOTED    | Tracker |
+| F2 | ...     | noted | Codex  | file:line shows … | VERIFIED | Fix |
 | F3 | ...     | S4    | B-Team | file:line shows … | NEEDS-OWNER | <question> |
 
 Rejected / already-resolved: <each with its evidence>
 Observations: <each, non-blocking>
 ```
 
-A verified must-fix finding on this ticket's path is fixed here, even if `[pre-existing]`. Only a genuinely
-independent capability gets its own ticket; say so in the table.
+Every confirmed defect is fixed here, including `[pre-existing]`. A genuinely independent capability is
+separate scope; do not create a ticket without authorization.
 
 ## Step 5: Write the record
 
@@ -167,9 +166,8 @@ Write `.claude/state/<ticket>/peer-review.json`. A new pass replaces it.
 }
 ```
 
-- Every finding from Step 3 goes in `findings`. `NOTED`, `REJECTED` and `ALREADY-RESOLVED` are written with
-  `resolved: true`: nothing is left to do. `VERIFIED` and `NEEDS-OWNER` start `false`.
-- A `NOTED` finding must have class `noted`. A must-fix class is never `NOTED`.
+- Every finding from Step 3 goes in `findings`. `REJECTED` and `ALREADY-RESOLVED` need disproof or repair
+  evidence before `resolved: true`. `VERIFIED`, legacy `NOTED` and `NEEDS-OWNER` start `false`; filing is not repair.
 - `verdict` is `CLEAN` when every finding is `resolved: true`, otherwise `UNRESOLVED`.
 - `fingerprint` is the tree this record vouches for. `/discharge` runs
   `node .claude/scripts/kit-tools.mjs covered --hash <fingerprint> --base origin/<MAIN_BRANCH>`; a mismatch means the
@@ -181,11 +179,10 @@ file is missing.
 
 ## Step 6: Resolve the findings
 
-**Noted.** Post one ticket op **comment** `<ticket>` whose first line is `Noted for the tracker (peer review <date>)`,
-listing every `NOTED` finding with where, effect and suggested fix. `/discharge` files it on `<OPEN_ITEMS_TICKET>`
-(post-op Step 1.5 round rule 11). Never a ticket per finding.
+**Legacy `NOTED`.** Reopen confirmed defects as `VERIFIED`; repair them in this run. Never resolve one by
+filing it on the tracker or creating another ticket.
 
-**Must-fix (`VERIFIED`, S1–S4).** For each, first write its fix note (`/operate`, "Every fix batch"), then:
+**Every confirmed defect (`VERIFIED`, any class).** For each, first write its fix note (`/operate`, "Every fix batch"), then:
 1. Add a regression test on the exact faulty path that fails without the fix. Run it to prove that.
 2. Fix the root cause and every sibling with the same mechanism. A verified `CHANGED_PATH` finding becomes a new
    `C<n>` contract row first.

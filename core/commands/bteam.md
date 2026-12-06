@@ -188,7 +188,7 @@ The reviewer can't know what the codebase already handles. "Structurally real" i
 
 Guarded or accepted → `ALREADY-RESOLVED`, citing the `file:line` or ticket. Disproved → `REJECTED`, with the
 evidence. Ambiguous without runtime data → `NEEDS-OWNER`, with the ambiguity stated. Survived → `VERIFIED`, labelled
-`[introduced by this diff]` or `[pre-existing]`, with a class: S1–S4, or `noted` (status `NOTED`) below the bar
+`[introduced by this diff]` or `[pre-existing]`, with a class: S1–S4, or `noted` as an impact label only; every confirmed defect remains `VERIFIED` until repaired
 (post-op Step 1.5 round rule 2). Never present an unverified or already-resolved finding as actionable.
 
 ## Step 5: Present
@@ -200,14 +200,14 @@ Design: ok | redesign recommended — <the simpler shape>   (when several findin
 | Finding | Class | Evidence | Status | Disposition |
 |---------|-------|----------|--------|-------------|
 | [MAJOR] ... | S1 | file:line shows … | VERIFIED [introduced by this diff] | Fix |
-| [MINOR] ... | noted | file:line shows … | NOTED | Tracker |
+| [MINOR] ... | noted | file:line shows … | VERIFIED | Fix |
 
 Rejected / already-resolved: | Finding | Outcome | Evidence |
 Observations: <each, non-blocking>
 ```
 
 Through `/peer-review`, hand this to it; it combines both engines and resolves in its Step 6. Standalone, the
-disposition is **Fix** for S1–S4 and **Noted** otherwise. A verified defect on this ticket's path is fixed on this
+disposition is **Fix** for every confirmed defect, at any class. A verified defect on this ticket's path is fixed on this
 ticket, never deferred. A later rejection needs new evidence, never "this won't happen".
 
 ---

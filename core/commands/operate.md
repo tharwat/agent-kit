@@ -402,9 +402,9 @@ Packs may add lenses here: see the section for this command in each installed `.
 - **Never hand over code you haven't read back.** Writing it is not reading it.
 - **Never ship a pattern you haven't watched match something.**
 - **Never accept a red test without reading why it is red**, or a green one without knowing what would turn it red.
-- **You never defer a defect; only the review's vote does** (post-op Step 1.5 round rule 2). A must-fix is fixed
-  here whoever wrote the code: calling it "pre-existing", or reading the ticket narrowly, never makes it safe to
-  leave. The vote sends only a bounded defect that normal use doesn't reach to the follow-up ticket.
+- **Repair every confirmed defect in this run**, including discovered pre-existing bugs. Severity, origin,
+  rarity or repair cost does not authorize deferral or an automatically created follow-up ticket. Re-run the
+  relevant checks and obtain independent review on the final code (post-op Step 1.5 round rule 2).
 - **No inventory, no edit.** A production edit made before its `inventory.json` entries exist is the first draft the
   reviewers will spend rounds on.
 - **Slow is the point.** Every shortcut skipped here was tried, and it produced a fix round, which is slower.
