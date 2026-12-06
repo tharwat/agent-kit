@@ -594,7 +594,8 @@ class Ticket:
                     controller.close()
                 review_path = self.root / 'contract-review.json'
                 proposed = self.root / 'contract-intent.json'
-                if proposed.exists() and json.loads(proposed.read_text()) == contract_intent(text):
+                intent = {'rows': contract_intent(text), 'plan_check': json.loads((self.state / 'plan-check.json').read_text())}
+                if proposed.exists() and json.loads(proposed.read_text()) == intent:
                     review = json.loads(review_path.read_text())
                 else:
                     controller = self.factory()
@@ -603,19 +604,34 @@ class Ticket:
                         review = self.runtime.review(workspace, prior, self.deadline, ticket + ':contract',
                             contract=self.review_context(text), mode='contract')
                         write_json(review_path, review)
-                        controller.approve_review(ticket, review)
+                        # Baseline defects belong to implementation. Persist every report before
+                        # deciding plan readiness; pre-code review never grants code approval.
+                        for finding in review['findings']:
+                            identity = finding['id']
+                            if not controller.db.execute('SELECT 1 FROM findings WHERE run=? AND id=?', (ticket, identity)).fetchone():
+                                identity = 'contract-' + digest({key: value for key, value in finding.items() if key != 'id'})[:16]
+                            controller.db.execute('INSERT OR REPLACE INTO findings VALUES(?,?,?,?)',
+                                (ticket, identity, 'unresolved', json.dumps({'phase': 'contract', 'report': finding})))
+                            path = self.root / 'repairs' / (digest(identity) + '.json')
+                            write_json(path, {'id': identity, 'report': finding, 'status': 'unresolved',
+                                             'organization': 'separate repair'})
+                        controller.event(ticket, contract_review=review)
                     finally:
                         controller.close()
-                    write_json(proposed, contract_intent(text))
+                    if review.get('plan_status') != 'ready' or review.get('plan_issues') != []:
+                        raise Incomplete('revise the proposed plan: ' + '; '.join(review.get('plan_issues', [])))
+                    write_json(proposed, intent)
                 if any(vector not in text for vector in review['vectors']):
                     raise Incomplete('incorporate the independent contract vectors into triage.md, then request triage again')
-                write_json(approved, {'rows': contract_rows(text), 'vectors': review['vectors']})
+                write_json(approved, {'rows': contract_rows(text), 'vectors': review['vectors'], 'plan_check': intent['plan_check']})
             elif contract_rows(text) != json.loads(approved.read_text())['rows']:
                 raise Incomplete('the frozen acceptance contract changed')
         else:
             frozen = json.loads((self.root / 'contract.json').read_text())
             if contract_rows((self.state / 'triage.md').read_text()) != frozen['rows']:
                 raise Incomplete('acceptance requirements changed after triage')
+            if json.loads((self.state / 'plan-check.json').read_text()) != frozen['plan_check']:
+                raise Incomplete('the approved plan-check changed after triage')
             current = self.diff_fingerprint()
             if stage == 'operate':
                 errors = [] if current.startswith('none ') else self.records.problems(str(workspace), 'operate', ticket)
@@ -648,7 +664,8 @@ class Ticket:
     def review_context(self, triage):
         return ('Original immutable ticket request:\n' + (self.state / 'ticket.md').read_text() +
                 '\nRecorded owner decisions:\n' + (self.state / 'decisions.md').read_text() +
-                '\nProposed acceptance contract and proof:\n' + triage)
+                '\nProposed acceptance contract and proof:\n' + triage +
+                '\nPlan-check record:\n' + (self.state / 'plan-check.json').read_text())
 
     def review(self, workspace, prior, deadline, key):
         contract = self.review_context((self.state / 'triage.md').read_text())

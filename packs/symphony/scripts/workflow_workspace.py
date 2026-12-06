@@ -231,7 +231,14 @@ def local_delivery(candidate, delivered, remote, expected, fingerprint_source, d
             git(remote.parent, 'init', '--bare', '-q', str(remote), deadline=budget)
         message = 'Verified workflow delivery ' + key
         if git(candidate, 'log', '-1', '--format=%B', deadline=budget).decode().strip() != message:
-            git(candidate, 'add', '--all', deadline=budget)
+            # Project .gitignore negations can override host exclude metadata. Stage only the
+            # verified source set, rather than allowing ignore precedence to define delivery.
+            git(candidate, 'add', '--update', deadline=budget)
+            untracked = git(candidate, 'ls-files', '--others', '--exclude-standard', '-z', deadline=budget).split(b'\0')
+            allowed = [name for name in untracked if name and not omitted(name.decode('utf-8', 'surrogateescape'))]
+            if allowed:
+                git(candidate, '--literal-pathspecs', 'add', '--pathspec-from-file=-', '--pathspec-file-nul',
+                    input=b'\0'.join(allowed) + b'\0', deadline=budget)
             git(candidate, 'commit', '--allow-empty', '-qm', message, deadline=budget)
         revision = git(candidate, 'rev-parse', 'HEAD', deadline=budget).decode().strip()
         if not delivered.exists():

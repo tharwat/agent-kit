@@ -85,6 +85,9 @@ read access to additional tool installations; home, filesystem root and project 
 
 The same adapter handles one ticket or a queue: triage with independent contract review, implementation,
 post-op with controller-run checks and fresh independent final-code review, optional extra review, discharge.
+Plan review approves acceptance and proof design and records discovered baseline bugs for implementation.
+It can approve a plan that owns those repairs. Final-code review requires actual repair or evidenced disproof
+for every retained finding; a planned repair cannot satisfy that gate.
 Every confirmed discovered defect requires repair and verification in the same run, including unrelated
 pre-existing bugs. Separate repair records preserve those bugs. No tracker follow-up is created automatically.
 Every prior finding needs a concrete repair or disproof disposition. Missing/stale review, missing behavior,

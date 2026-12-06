@@ -11,6 +11,9 @@ installed version before an upgrade.
 - Add local-tickets as an alternative to Jira, a complete local example and model-free CI. Queued independent
   tickets retain limits across restart; missing product answers park one ticket while ready work continues.
 - Application-quality evaluation remains a separate release gate. These changes are under validation.
+- Independent validation repaired credential/dependency exclusions, process-group cleanup, source staging,
+  rename delivery and interrupted-clone/PR reconciliation. Pre-code plan readiness carries baseline findings
+  into implementation; final approval still requires verified resolution of every finding.
 
 ## 1.16.0 — 2026-12-05
 

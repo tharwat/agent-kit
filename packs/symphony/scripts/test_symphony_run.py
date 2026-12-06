@@ -192,6 +192,79 @@ class RunTests(unittest.TestCase):
         self.assertEqual((self.project / 'main.py').read_text(), 'value = 0\n')
         self.assertEqual((adapter.delivered / 'main.py').read_text(), 'value = 1\n')
 
+    def test_plan_can_own_a_baseline_bug_but_only_final_review_can_clear_it(self):
+        (self.project / 'legacy.py').write_text('value = 0\n')
+        git(self.project, 'add', 'legacy.py'); git(self.project, 'commit', '-qm', 'existing behavior fixture')
+        self.config['checks'].append({'name': 'legacy-regression', 'argv': [sys.executable, '-B', '-c', 'import legacy;assert legacy.value == 1']})
+        directory = self.create()
+        adapter = runner.Ticket(runner.read_run(directory), self.config['tickets'][0])
+        forms = json.loads(self.fake.with_suffix('.forms.json').read_text())
+        state = adapter.state
+        (state / 'triage.md').write_text(forms['triage'].replace('ABC-12', 'TASK-1'))
+        (state / 'plan-check.json').write_text(json.dumps(dict(forms['plan'], ticket='TASK-1')))
+        finding = {'id': 'BASELINE-1', 'file': 'legacy.py:1', 'trigger': 'read legacy.value',
+                   'wrong': 'returns zero', 'expected': 'returns one', 'origin': 'pre-existing'}
+        cleared = [False]
+        def review(workspace, prior, deadline, key, **options):
+            result = {'fingerprint': adapter.source_fingerprint(workspace), 'findings': [], 'resolutions': [], 'vectors': [],
+                      'review_mode': options.get('mode', 'final')}
+            if options.get('mode') == 'contract':
+                result.update(findings=[finding], plan_status='ready', plan_issues=[])
+            elif cleared[0]:
+                result['resolutions'] = [{'id': row['id'], 'status': 'resolved',
+                    'evidence': 'Controller executed legacy-regression and observed legacy.value equal to one.'} for row in prior]
+            return result
+        def stage(name):
+            adapter.host.request(name); adapter.host.thread.join(timeout=20)
+            self.assertFalse(adapter.host.thread.is_alive())
+            return adapter.host.status()
+        with patch.object(adapter.runtime, 'review', side_effect=review):
+            self.assertIsNone(stage('triage')['error'])
+            controller = adapter.factory()
+            try:
+                self.assertIsNone(controller.current('TASK-1')['review'], 'plan approval granted final-code approval')
+                reported = [dict(row) for row in controller.db.execute('SELECT * FROM findings')]
+                self.assertEqual(len(reported), 1)
+                self.assertEqual(reported[0]['status'], 'unresolved')
+            finally:
+                controller.close()
+            (adapter.workspace / 'main.py').write_text('value = 1\n')
+            (adapter.workspace / 'legacy.py').write_text('value = 1\n')
+            current = adapter.diff_fingerprint()
+            (state / 'inventory.json').write_text(json.dumps(dict(forms['inventory'], ticket='TASK-1')))
+            (state / 'self-review.md').write_text(forms['operate'].replace('ABC-12', 'TASK-1').replace(forms['fingerprint'], current))
+            self.assertIsNone(stage('operate')['error'])
+            (state / 'post-op.md').write_text(forms['gates'].replace('✅ Clear', 'pending host review'))
+            self.assertIn('each prior finding', stage('post-op')['error'])
+            cleared[0] = True
+            self.assertIsNone(stage('post-op')['error'])
+            self.assertIsNone(stage('peer-review')['error'])
+            self.assertEqual(stage('discharge')['status'], 'complete')
+        self.assertEqual((adapter.delivered / 'legacy.py').read_text(), 'value = 1\n')
+        self.assertEqual((self.project / 'legacy.py').read_text(), 'value = 0\n')
+
+    def test_rejected_plan_still_retains_every_reported_baseline_bug(self):
+        directory = self.create()
+        adapter = runner.Ticket(runner.read_run(directory), self.config['tickets'][0])
+        forms = json.loads(self.fake.with_suffix('.forms.json').read_text())
+        (adapter.state / 'triage.md').write_text(forms['triage'].replace('ABC-12', 'TASK-1'))
+        (adapter.state / 'plan-check.json').write_text(json.dumps(dict(forms['plan'], ticket='TASK-1')))
+        report = {'fingerprint': adapter.source_fingerprint(adapter.workspace), 'review_mode': 'contract',
+            'plan_status': 'revise', 'plan_issues': ['Add a concrete regression for the existing wrong result.'],
+            'findings': [{'id': 'BASELINE-1', 'file': 'main.py:1', 'trigger': 'existing input',
+                          'wrong': 'wrong result', 'expected': 'correct result', 'origin': 'pre-existing'}],
+            'resolutions': [], 'vectors': []}
+        with patch.object(adapter.runtime, 'review', return_value=report):
+            adapter.host.request('triage'); adapter.host.thread.join(timeout=20)
+        self.assertIn('revise the proposed plan', adapter.host.status()['error'])
+        self.assertFalse((adapter.root / 'contract.json').exists())
+        controller = adapter.factory()
+        try:
+            self.assertEqual(controller.db.execute('SELECT COUNT(*) FROM findings WHERE status=?', ('unresolved',)).fetchone()[0], 1)
+            self.assertIsNone(controller.state('TASK-1')['review'])
+        finally:
+            controller.close()
+
     @unittest.skipUnless(os.environ.get('SYMPHONY_TEST_BINARY'), 'real Symphony binary not configured for this deterministic integration')
     def test_installed_engine_recovers_a_host_crash_after_provider_action_without_new_sessions(self):
         directory = self.create('crash-recovery')

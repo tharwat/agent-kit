@@ -26,7 +26,11 @@ def main():
         count = len(log.read_text().splitlines()) if log.is_file() else 0
         with log.open('a') as stream:
             stream.write(json.dumps(arguments) + '\n')
-        output.write_text('{' if behavior.get('partial') else json.dumps({'findings': [], 'resolutions': [], 'vectors': []}))
+        report = {'findings': [], 'resolutions': [], 'vectors': []}
+        schema = json.loads(Path(arguments[arguments.index('--output-schema') + 1]).read_text())
+        if 'plan_status' in schema.get('properties', {}):
+            report.update(plan_status='ready', plan_issues=[])
+        output.write_text('{' if behavior.get('partial') else json.dumps(report))
         thread = arguments[-2] if 'resume' in arguments else 'fixture-review-' + str(time.time_ns())
         print(json.dumps({'type': 'thread.started', 'thread_id': thread}), flush=True)
         print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 11, 'cached_input_tokens': 3, 'output_tokens': 2}}), flush=True)

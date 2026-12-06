@@ -30,6 +30,10 @@ REVIEW_SCHEMA = {'type': 'object', 'additionalProperties': False,
                                'resolutions': {'type': 'array', 'items': RESOLUTION},
                                'vectors': {'type': 'array', 'items': {'type': 'string'}}},
                 'required': ['findings', 'resolutions', 'vectors']}
+CONTRACT_SCHEMA = dict(REVIEW_SCHEMA, properties=dict(REVIEW_SCHEMA['properties'],
+    plan_status={'type': 'string', 'enum': ['ready', 'revise']},
+    plan_issues={'type': 'array', 'items': {'type': 'string'}}),
+    required=[*REVIEW_SCHEMA['required'], 'plan_status', 'plan_issues'])
 
 
 def configuration_metadata(path=None):
@@ -228,7 +232,7 @@ class Runtime:
             raise Incomplete('independent review was interrupted before its session identity was saved; reconciliation required')
         if not already_finished:
             schema = directory / 'schema.json'
-            schema.write_text(json.dumps(REVIEW_SCHEMA))
+            schema.write_text(json.dumps(CONTRACT_SCHEMA if mode == 'contract' else REVIEW_SCHEMA))
             prompt = ('REVIEW ONLY. You are independent of the implementer. Do not edit source or propose patches. '
                       'Inspect the ticket, contract, source and callers. Report only concrete wrong behavior: '
                       'id, file/line, trigger, wrong outcome, expected outcome and origin. Include discovered existing '
@@ -239,9 +243,18 @@ class Runtime:
                       'return [] for vectors on a final-code review.\nMode: ' + mode + '\nContract:\n' + contract +
                       '\nPrior findings:\n' + json.dumps(prior))
             if mode == 'contract':
-                prompt = ('PRE-CODE CONTRACT REVIEW. The implementation has not begun. Review the proposed requirements, '
-                          'test oracles and plan for omissions or contradictions. Do not report the requested feature as '
-                          'missing from baseline code. Supply concrete independent hostile input/expected-result vectors.\n' + prompt)
+                prompt = ('PRE-CODE PLAN REVIEW. Read only. Review the original request, proposed acceptance/proof '
+                          'and affected callers for concrete omissions or contradictions. Return plan_status ready '
+                          'when the plan owns the requested behavior and every retained reported defect with a '
+                          'specific repair/disproof oracle; otherwise return revise and actionable plan_issues. '
+                          'A ready plan can still have baseline code defects: implementation comes after this gate. '
+                          'Report those defects in findings with exact trigger, wrong/expected outcome, location '
+                          'and origin. Keep their ids stable when already reported. Do not claim a code defect '
+                          'resolved merely because its repair is planned. Final code review will require actual '
+                          'repair/disproof. The requested feature being absent from baseline is the work to do. '
+                          'Supply brief hostile input/expected-result vectors for the affected behavior. '
+                          'plan_issues must be empty for ready. This is plan approval, never final-code approval.\n'
+                          'Original request, plan and proof:\n' + contract + '\nPrior reports:\n' + json.dumps(prior))
             args = self.arguments(workspace) + ['-c', 'default_permissions="kit_review"', 'exec', '-C', str(workspace)]
             if not fresh:
                 args += ['resume']
@@ -299,6 +312,12 @@ class Runtime:
                 raise Incomplete('independent review resolution lacks a concrete disposition and evidence')
         if any(not isinstance(vector, str) or not vector.strip() for vector in report['vectors']):
             raise Incomplete('independent review vector is incomplete')
+        if mode == 'contract':
+            if (report.get('plan_status') not in ('ready', 'revise') or not isinstance(report.get('plan_issues'), list) or
+                    any(not isinstance(issue, str) or not issue.strip() for issue in report['plan_issues']) or
+                    (report['plan_status'] == 'ready' and report['plan_issues']) or
+                    (report['plan_status'] == 'revise' and not report['plan_issues'])):
+                raise Incomplete('independent plan review lacks an explicit readiness decision and actionable issues')
         if self.settings['fingerprint'](Path(workspace)) != before:
             raise Incomplete('source changed during independent review')
         report['fingerprint'] = before

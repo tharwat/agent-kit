@@ -112,6 +112,18 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(len(preserved), 1)
         self.assertEqual((preserved[0] / 'partial.txt').read_text(), 'preserve interrupted clone')
 
+    def test_project_ignore_negations_cannot_include_unverified_scratch_in_delivery(self):
+        (self.source / '.gitignore').write_text('!node_modules/\n!node_modules/**\n!venv/\n!venv/**\n')
+        git(self.source, 'add', '.gitignore'); git(self.source, 'commit', '-qm', 'explicit scratch inclusion fixture')
+        candidate = self.root / 'candidate'; snapshot(self.source, 'HEAD', candidate)
+        for name in ('node_modules/generated.js', 'venv/generated.py'):
+            path = candidate / name; path.parent.mkdir(parents=True); path.write_text('unverified artifact\n')
+        effect = local_delivery(candidate, self.root / 'delivered', self.root / 'provider.git',
+                                fingerprint(candidate), fingerprint, time.time()+30)
+        effect.apply('fixture', time.time()+30)
+        self.assertFalse((self.root / 'delivered/node_modules').exists())
+        self.assertFalse((self.root / 'delivered/venv').exists())
+
 
 if __name__ == '__main__':
     unittest.main()
