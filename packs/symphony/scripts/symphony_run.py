@@ -30,7 +30,7 @@ from workflow_symphony import SymphonyHost
 from workflow_process import GuardedProcess
 from workflow_preflight import native_probe
 from workflow_workspace import (execute, fingerprint, git, host_environment, local_delivery,
-                                safe_name, secret_path, snapshot, stop, exclude_scratch, omitted)
+                                safe_name, secret_path, snapshot, stop, exclude_scratch, omitted, excluded_path)
 
 
 CONFIG_NAME = '.claude/symphony.json'
@@ -117,7 +117,7 @@ def read_config(project, path=None):
             if not protected.is_relative_to(project) or secret_path(protected.relative_to(project).as_posix(), config.get('extra_secret_globs', [])):
                 raise Incomplete('protected check input must be a non-secret project file')
             check['input'] = protected.read_text()
-            config.setdefault('snapshot_exclude', []).append(protected.relative_to(project).as_posix())
+            config.setdefault('source_exclude', []).append(protected.relative_to(project).as_posix())
     if not isinstance(config.get('tickets'), list) or not config['tickets']:
         raise Incomplete('add at least one local ticket input to the configuration')
     identities = set()
@@ -137,6 +137,11 @@ def read_config(project, path=None):
         from workflow_github import policy
         policy(config)
         executable('gh')
+    host_root = (project / config['run_root']).resolve()
+    if project.is_relative_to(host_root):
+        raise Incomplete('run root must not contain the source project')
+    if host_root.is_relative_to(project):
+        config.setdefault('source_exclude', []).append(host_root.relative_to(project).as_posix())
     return project, config
 
 
@@ -145,6 +150,31 @@ def executable(value):
     if not result:
         raise Incomplete('required executable is unavailable: ' + str(value))
     return str(Path(result).resolve())
+
+
+def codex_executable(value, project):
+    """Bind npm installations to the native executable, avoiding a mutable launcher payload."""
+    launcher = Path(executable(value))
+    if launcher.suffix != '.js':
+        return str(launcher)
+    package = launcher.parent.parent / 'package.json'
+    if not package.is_file() or json.loads(package.read_text()).get('name') != '@openai/codex':
+        raise Incomplete('use a native Codex executable or the supported official npm launcher')
+    node = executable('node')
+    # Match the official 0.166.0 launcher's package resolution, including its bundled fallback.
+    resolve = '''const {createRequire}=require('node:module'),path=require('node:path'),fs=require('node:fs');
+const cli=process.argv[1], req=createRequire(cli);
+const targets={'linux:x64':['x86_64-unknown-linux-musl','@openai/codex-linux-x64'],
+'linux:arm64':['aarch64-unknown-linux-musl','@openai/codex-linux-arm64'],
+'darwin:x64':['x86_64-apple-darwin','@openai/codex-darwin-x64'],
+'darwin:arm64':['aarch64-apple-darwin','@openai/codex-darwin-arm64']};
+const [triple,pkg]=targets[process.platform+':'+process.arch]||[];
+if(!triple)throw Error('unsupported Codex platform');
+let vendor;try{vendor=path.join(path.dirname(req.resolve(pkg+'/package.json')),'vendor')}
+catch{vendor=path.join(path.dirname(cli),'..','vendor')}
+console.log(fs.realpathSync(path.join(vendor,triple,'bin','codex')));'''
+    resolved = execute([node, '-e', resolve, str(launcher)], project, time.time() + 10).stdout.decode().strip()
+    return executable(resolved)
 
 
 def symphony_identity(path):
@@ -156,7 +186,7 @@ def symphony_identity(path):
 
 def runtime_settings(project, config):
     requested = config['runtime']
-    codex, symphony = executable(requested.get('codex', 'codex')), executable(requested.get('symphony', 'symphony'))
+    codex, symphony = codex_executable(requested.get('codex', 'codex'), project), executable(requested.get('symphony', 'symphony'))
     engine_hash = symphony_identity(symphony)
     # Explicit tool roots are capabilities, never convenient parent-directory grants.
     roots = [str(Path(sys.prefix).resolve()), '/usr', '/bin', '/sbin', '/lib', '/lib64',
@@ -172,6 +202,9 @@ def runtime_settings(project, config):
             continue
         if path == Path('/') or path == Path.home() or project.is_relative_to(path):
             raise Incomplete('runtime tool root would expose project or home data')
+        if any(check.get('input_file') and (project / check['input_file']).resolve().is_relative_to(path)
+               for check in config['checks']):
+            raise Incomplete('protected check input conflicts with a tool read grant')
         if str(path) not in accepted:
             accepted.append(str(path))
     dependencies = []
@@ -200,8 +233,9 @@ def runtime_settings(project, config):
                     resolved = path.resolve()
                     if not resolved.is_relative_to(source) and not any(resolved.is_relative_to(Path(root)) for root in accepted):
                         raise Incomplete('dependency symlink leaves its dedicated directory')
-                if secret_path(path.relative_to(project).as_posix(),
-                               config.get('extra_secret_globs', []) + config.get('snapshot_exclude', [])):
+                if (secret_path(path.relative_to(project).as_posix(),
+                                config.get('extra_secret_globs', []) + config.get('snapshot_exclude', [])) or
+                        excluded_path(path.relative_to(project).as_posix(), config.get('source_exclude', []))):
                     denied.append(str(path))
                     denied.append(str(path.resolve()))
         dependencies.append({'source': str(source), 'destination': item['destination'], 'denied': denied})
@@ -211,6 +245,7 @@ def runtime_settings(project, config):
         raise Incomplete('this runtime currently supports Codex CLI 0.166.0; verify another version before enabling it')
     return {'codex': codex, 'symphony': symphony, 'symphony_sha256': engine_hash,
             'codex_sha256': hashlib.sha256(Path(codex).read_bytes()).hexdigest(),
+            'host_roots': [str((project / config['run_root']).resolve())],
             'python': str(Path(sys.executable).resolve()),
             'path': os.pathsep.join(dict.fromkeys([str(Path(codex).parent), str(Path(sys.executable).resolve().parent),
                                                  *(str(Path(path).resolve().parent) for path in [node] if path),
@@ -373,6 +408,47 @@ class Interrupted(Incomplete):
     pass
 
 
+def finish_owner_answer(record, identity):
+    """Reconcile a durable answer before queue scheduling; caller holds the repository lock."""
+    root = Path(record['directory']) / 'tickets' / identity
+    pending = root / 'answer-pending.json'
+    intent = json.loads(pending.read_text())
+    sequence, entry = intent['sequence'], intent['entry']
+    decisions = root / 'decisions.json'
+    history = json.loads(decisions.read_text()) if decisions.is_file() else []
+    if len(history) == sequence - 1:
+        history.append(entry)
+        write_json(decisions, history)
+    elif len(history) != sequence or history[-1] != entry:
+        raise Incomplete('recorded owner-answer intent conflicts with decision history')
+    ticket = next(item for item in record['configuration']['tickets'] if item['id'] == identity)
+    adapter = Ticket(record, ticket, refresh_decisions=True)
+    controller = adapter.factory()
+    try:
+        if controller.db.execute('SELECT 1 FROM effects WHERE run=?', (identity,)).fetchone():
+            raise Incomplete('delivery intent already exists; a scope-changing answer needs a separately authorized new run')
+        controller.adopt_candidate(identity, adapter.source_fingerprint(adapter.workspace))
+        controller.db.execute('UPDATE runs SET review=NULL WHERE id=?', (identity,))
+        controller.db.execute('UPDATE workflow SET stage=NULL,pending=NULL,error=NULL,feedback=NULL WHERE run=?', (identity,))
+        controller.event(identity, owner_decision=sequence, retriage_required=True)
+    finally:
+        controller.close()
+    archive = root / 'decision-history' / str(sequence)
+    archive.mkdir(parents=True, exist_ok=True)
+    for name in ('contract.json', 'contract-review.json', 'contract-intent.json'):
+        source = root / name
+        if source.is_file():
+            source.replace(archive / name)
+    question = root / 'question.json'
+    if question.is_file():
+        question.replace(root / ('question-answered-' + str(sequence) + '.json'))
+    with sqlite3.connect(Path(record['directory']) / 'queue.sqlite') as db:
+        db.execute('UPDATE queue SET status=?,error=NULL WHERE id=?', ('ready', identity))
+    pending.replace(archive / 'answer.json')
+    return {'ticket': identity, 'status': 'decision_recorded', 'deadline': adapter.deadline,
+            'user_action': 'resume the original run; original budgets remain in force'}
+
+
 def answer_ticket(directory, identity, text):
     """Record an operator decision without altering original inputs, limits or source history."""
     record = read_run(directory)
@@ -381,6 +457,11 @@ def answer_ticket(directory, identity, text):
     safe_name(identity)
     with repository_lock(Path(record['project']) / '.claude/state/symphony', directory):
         root = Path(directory) / 'tickets' / identity
+        pending = root / 'answer-pending.json'
+        if pending.is_file():
+            if json.loads(pending.read_text())['entry']['answer'] != text.strip():
+                raise Incomplete('a different owner answer is already recorded; resume its pending transition first')
+            return finish_owner_answer(record, identity)
         with sqlite3.connect(Path(directory) / 'queue.sqlite') as db:
             row = db.execute('SELECT status FROM queue WHERE id=?', (identity,)).fetchone()
             if row is None or row[0] != 'waiting_on_owner':
@@ -396,34 +477,9 @@ def answer_ticket(directory, identity, text):
                 raise Incomplete('recorded question is missing; reconcile the ticket before resuming')
             decisions = root / 'decisions.json'
             history = json.loads(decisions.read_text()) if decisions.is_file() else []
-            history.append({'question': json.loads(question.read_text()), 'answer': text.strip(), 'time': time.time()})
-            write_json(decisions, history)
-            # Publish the authoritative projection only while the project lock excludes a worker.
-            ticket = next(item for item in record['configuration']['tickets'] if item['id'] == identity)
-            adapter = Ticket(record, ticket, refresh_decisions=True)
-            controller = adapter.factory()
-            try:
-                if controller.db.execute('SELECT 1 FROM effects WHERE run=?', (identity,)).fetchone():
-                    raise Incomplete('delivery intent already exists; a scope-changing answer needs a separately authorized new run')
-                # An owner answer may clarify an already-triaged requirement. Require a new contract
-                # and final approval while retaining every finding and the original budget.
-                controller.adopt_candidate(identity, adapter.source_fingerprint(adapter.workspace))
-                controller.db.execute('UPDATE runs SET review=NULL WHERE id=?', (identity,))
-                controller.db.execute('UPDATE workflow SET stage=NULL,pending=NULL,error=NULL,feedback=NULL WHERE run=?', (identity,))
-                controller.event(identity, owner_decision=len(history), retriage_required=True)
-            finally:
-                controller.close()
-            archive = root / 'decision-history' / str(len(history))
-            archive.mkdir(parents=True, exist_ok=True)
-            for name in ('contract.json', 'contract-review.json', 'contract-intent.json'):
-                source = root / name
-                if source.is_file():
-                    source.replace(archive / name)
-            archived = root / ('question-answered-' + str(len(history)) + '.json')
-            question.replace(archived)
-            db.execute('UPDATE queue SET status=?,error=NULL WHERE id=?', ('ready', identity))
-    return {'ticket': identity, 'status': 'decision_recorded', 'deadline': adapter.deadline,
-            'user_action': 'resume the original run; original budgets remain in force'}
+            write_json(pending, {'sequence': len(history) + 1, 'entry': {
+                'question': json.loads(question.read_text()), 'answer': text.strip(), 'time': time.time()}})
+        return finish_owner_answer(record, identity)
 
 
 def contract_rows(text):
@@ -447,14 +503,15 @@ class Ticket:
         self.config = run['configuration']
         self.budget = Budget(Path(run['directory']) / 'budget.sqlite', run['deadline'], run['max_sessions'], run['max_turns'])
         exclusions = self.config.get('extra_secret_globs', []) + self.config.get('snapshot_exclude', [])
-        self.source_fingerprint = lambda root: fingerprint(root, extra_globs=exclusions)
+        literals = self.config.get('source_exclude', [])
+        self.source_fingerprint = lambda root: fingerprint(root, extra_globs=exclusions, excluded_paths=literals)
         if self.workspace.exists() and not (self.root / 'baseline.json').is_file():
             # No worker is launched until baseline.json is durable. Preserve partial exports.
             preserved = self.workspace.with_name(self.workspace.name + '.partial-' + str(time.time_ns()))
             self.workspace.rename(preserved)
         if not self.workspace.exists():
             snapshot(run['project'], run['source_revision'], self.workspace,
-                     extra_globs=exclusions, deadline=run['deadline'])
+                     extra_globs=exclusions, excluded_paths=literals, deadline=run['deadline'])
             baseline = git(self.workspace, 'rev-parse', 'HEAD').decode().strip()
             git(self.workspace, 'update-ref', 'refs/remotes/origin/' + self.config['integration_branch'], baseline)
             git(self.workspace, 'checkout', '-qb', 'feature/' + ticket['id'].lower() + '-unattended')
@@ -918,14 +975,16 @@ def supervise(directory):
     try:
       with repository_lock(Path(record['project']) / '.claude/state/symphony', directory):
         for ticket in record['configuration']['tickets']:
-            with sqlite3.connect(Path(directory) / 'queue.sqlite') as db:
-                status = db.execute('SELECT status FROM queue WHERE id=?', (ticket['id'],)).fetchone()[0]
-            if status in ('complete', 'waiting_on_owner'):
-                continue
-            if time.time() >= record['deadline']:
-                break
             stopped = False
             try:
+                if (Path(directory) / 'tickets' / ticket['id'] / 'answer-pending.json').is_file():
+                    finish_owner_answer(record, ticket['id'])
+                with sqlite3.connect(Path(directory) / 'queue.sqlite') as db:
+                    status = db.execute('SELECT status FROM queue WHERE id=?', (ticket['id'],)).fetchone()[0]
+                if status in ('complete', 'waiting_on_owner'):
+                    continue
+                if time.time() >= record['deadline']:
+                    break
                 with sqlite3.connect(Path(directory) / 'queue.sqlite') as db:
                     db.execute('UPDATE queue SET status=?,error=NULL WHERE id=?', ('running', ticket['id']))
                 execute_ticket(record, ticket)

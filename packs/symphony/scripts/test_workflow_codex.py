@@ -1,6 +1,7 @@
 # Copyright 2026 Tharwat Abdul-Malik. Part of agent-kit (MIT License).
 """No model requests: verify runtime isolation arguments and durable budgets."""
 import json
+import io
 import os
 import shutil
 from pathlib import Path
@@ -8,11 +9,12 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch, Mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'core/scripts'))
 from workflow_controller import Incomplete
-from workflow_codex import Budget, Runtime, configuration_metadata
+from workflow_codex import Budget, Runtime, configuration_metadata, proxy
 from workflow_workspace import execute
 
 
@@ -104,6 +106,50 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(Incomplete, 'turn budget'):
             reopened.turn('two')
 
+    def proxy_configuration(self):
+        runtime, _ = self.runtime()
+        settings = dict(runtime.settings, budget_database=str(self.budget.path), deadline=self.budget.deadline,
+                        max_sessions=2, max_turns=3, worker_key='TASK-1:implementation')
+        path = self.root / 'proxy.json'
+        settings.pop('fingerprint')
+        path.write_text(json.dumps(settings))
+        return path
+
+    def test_ambiguous_implementation_start_cannot_launch_an_uncounted_new_thread(self):
+        config = self.proxy_configuration()
+        self.budget.claim('TASK-1:implementation', 'implementation', self.root)
+        with patch('workflow_codex.GuardedProcess') as launch:
+            with self.assertRaisesRegex(Incomplete, 'session identity.*reconciliation'):
+                proxy(config)
+        launch.assert_not_called()
+        self.assertEqual(len(self.budget.summary()['requests']), 1)
+
+    def test_saved_implementation_identity_resumes_instead_of_starting_another_thread(self):
+        config = self.proxy_configuration()
+        self.budget.claim('TASK-1:implementation', 'implementation', self.root)
+        self.budget.update('TASK-1:implementation', thread='saved-worker-thread')
+        from threading import Event
+        written = Event()
+        messages = []
+        transport = Mock()
+        transport.poll.return_value = 0
+        transport.returncode = 0
+        def send(text):
+            messages.append(json.loads(text)); written.set()
+        transport.stdin.write.side_effect = send
+        def responses():
+            self.assertTrue(written.wait(5))
+            yield json.dumps({'id': 17, 'result': {'thread': {'id': 'saved-worker-thread'}}}) + '\n'
+        transport.stdout = responses()
+        request = json.dumps({'id': 17, 'method': 'thread/start', 'params': {}}) + '\n'
+        with patch('workflow_codex.GuardedProcess', return_value=transport), \
+                patch('workflow_codex.sys.stdin', io.StringIO(request)), \
+                patch('workflow_codex.sys.stdout', io.StringIO()):
+            self.assertEqual(proxy(config), 0)
+        self.assertEqual(messages[0]['method'], 'thread/resume')
+        self.assertEqual(messages[0]['params']['threadId'], 'saved-worker-thread')
+        self.assertEqual(len(self.budget.summary()['requests']), 1)
+
     def test_metadata_discards_configured_service_values(self):
         config = self.root / 'config.toml'
         config.write_text('model="configured-model"\n[mcp_servers.example]\ncommand="unused-fixture"\n')
@@ -123,6 +169,16 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(rules[str(self.workspace / '.git')], 'read')
         self.assertEqual(rules[str(self.workspace / 'AGENTS.md')], 'read')
         self.assertNotIn('HOME', overrides['shell_environment_policy.set'])
+
+    def test_read_grants_cannot_expose_host_controls_or_custom_run_state(self):
+        runtime, _ = self.runtime()
+        host = self.root / 'custom-state'
+        runtime.settings.update(tool_roots=[str(self.root)], host_roots=[str(host)])
+        for profile in ('kit_worker', 'kit_review'):
+            rules = runtime.overrides()['permissions.' + profile + '.filesystem']
+            self.assertEqual(rules[str(self.root)], 'read')
+            self.assertEqual(rules[str(runtime.control)], 'deny')
+            self.assertEqual(rules[str(host)], 'deny')
 
 
 if __name__ == '__main__':

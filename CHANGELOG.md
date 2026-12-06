@@ -14,6 +14,11 @@ installed version before an upgrade.
 - Independent validation repaired credential/dependency exclusions, process-group cleanup, source staging,
   rename delivery and interrupted-clone/PR reconciliation. Pre-code plan readiness carries baseline findings
   into implementation; final approval still requires verified resolution of every finding.
+- Protected evaluator filenames are excluded literally, and overlapping tool grants are rejected. Owner
+  answers recover durably across interrupted queue updates. npm installations bind the actual native Codex
+  executable; ambiguous implementation starts require reconciliation before another thread can launch.
+- Native profiles deny host controls despite overlapping read grants; custom host-state directories stay
+  out of source exports, including when older state was committed.
 
 ## 1.16.0 — 2026-12-05
 

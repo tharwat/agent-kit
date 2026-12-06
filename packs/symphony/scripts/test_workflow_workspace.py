@@ -124,6 +124,20 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse((self.root / 'delivered/node_modules').exists())
         self.assertFalse((self.root / 'delivered/venv').exists())
 
+    def test_literal_exclusions_preserve_unrelated_suffixes_and_reject_reintroduced_inputs(self):
+        for name in ('custom[1]/runs/host.py', 'src/custom[1]/runs/model.py'):
+            path = self.source / name; path.parent.mkdir(parents=True); path.write_text('value = 1\n')
+        git(self.source, 'add', '--all'); git(self.source, 'commit', '-qm', 'literal boundary fixture')
+        candidate = self.root / 'literal-candidate'
+        snapshot(self.source, 'HEAD', candidate, excluded_paths=['custom[1]/runs'])
+        self.assertFalse((candidate / 'custom[1]/runs').exists())
+        self.assertTrue((candidate / 'src/custom[1]/runs/model.py').is_file())
+        fingerprint(candidate, excluded_paths=['custom[1]/runs'])
+        hidden = candidate / 'custom[1]/runs/host.py'
+        hidden.parent.mkdir(parents=True); hidden.write_text('value = 2\n')
+        with self.assertRaisesRegex(Incomplete, 'protected host input'):
+            fingerprint(candidate, excluded_paths=['custom[1]/runs'])
+
 
 if __name__ == '__main__':
     unittest.main()

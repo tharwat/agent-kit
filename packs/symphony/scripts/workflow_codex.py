@@ -186,6 +186,8 @@ class Runtime:
                 rules[entry['source']] = 'read'
                 rules[str(root / entry['destination'])] = 'read'
                 rules.update({path: 'deny' for path in entry['denied']})
+            for protected in [self.control, *self.settings.get('host_roots', [])]:
+                rules[str(Path(protected).resolve())] = 'deny'
             rules[':workspace_roots'] = {'.': access}
             # Source-control metadata and workflow inputs have a single trusted host writer.
             for path in self.settings.get('protected', []):
@@ -338,7 +340,9 @@ def proxy(config_path):
     settings = json.loads(Path(config_path).read_text())
     budget = Budget(settings['budget_database'], settings['deadline'], settings['max_sessions'], settings['max_turns'])
     runtime = Runtime(settings, budget)
-    row, _ = budget.claim(settings['worker_key'], 'implementation', Path(config_path).parent)
+    row, fresh = budget.claim(settings['worker_key'], 'implementation', Path(config_path).parent)
+    if not fresh and not row.get('thread'):
+        raise Incomplete('implementation start was interrupted before its session identity was saved; reconciliation required')
     process = GuardedProcess(runtime.arguments() + ['app-server'], deadline=settings.get('execution_deadline', settings['deadline']),
                              env=runtime.environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=sys.stderr, text=True, bufsize=1)

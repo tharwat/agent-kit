@@ -100,6 +100,18 @@ def omitted(name):
                 for index in range(len(parts) - 1)))
 
 
+def excluded_path(name, paths):
+    """Project-relative literal roots do not inherit credential-pattern suffix matching."""
+    parts = PurePosixPath(name).parts
+    for value in paths:
+        target = PurePosixPath(value)
+        if target.is_absolute() or '..' in target.parts or not target.parts:
+            raise Incomplete('literal source exclusions must be relative files or directories')
+        if parts[:len(target.parts)] == target.parts:
+            return True
+    return False
+
+
 def exclude_scratch(root):
     """Keep the delivery index aligned with source exclusions, regardless of project ignore rules."""
     target = Path(root) / '.git/info/exclude'
@@ -124,13 +136,14 @@ def source_tree(root, revision):
     return result
 
 
-def snapshot(source, revision, destination, *, extra_globs=(), deadline=None):
+def snapshot(source, revision, destination, *, extra_globs=(), excluded_paths=(), deadline=None):
     """Export approved blobs; no clone or historical answer/credential store enters the worker."""
     source, destination = Path(source).resolve(), Path(destination).resolve()
     if destination.exists():
         raise Incomplete('snapshot destination already exists; resume the existing run instead')
     entries = source_tree(source, revision)
-    selected = [entry for entry in entries if not omitted(entry[0]) and not secret_path(entry[0], extra_globs)]
+    selected = [entry for entry in entries if not omitted(entry[0]) and not secret_path(entry[0], extra_globs)
+                and not excluded_path(entry[0], excluded_paths)]
     if not selected:
         raise Incomplete('source export is empty')
     for name, mode, kind, identity in selected:
@@ -162,7 +175,7 @@ def snapshot(source, revision, destination, *, extra_globs=(), deadline=None):
     return git(destination, 'rev-parse', 'HEAD', deadline=deadline).decode().strip()
 
 
-def fingerprint(workspace, *, extra_globs=()):
+def fingerprint(workspace, *, extra_globs=(), excluded_paths=()):
     """Hash tracked and intended untracked source and modes, excluding ignored build artifacts."""
     root = Path(workspace).resolve(strict=True)
     selected = {name.decode('utf-8', 'surrogateescape') for name in
@@ -183,6 +196,8 @@ def fingerprint(workspace, *, extra_globs=()):
             path = relative / name
             if omitted(path.as_posix()):
                 continue
+            if excluded_path(path.as_posix(), excluded_paths):
+                raise Incomplete('protected host input appeared in candidate: ' + path.as_posix())
             if secret_path(path.as_posix(), extra_globs):
                 raise Incomplete('secret-bearing file appeared in candidate: ' + path.as_posix())
             target = root / path

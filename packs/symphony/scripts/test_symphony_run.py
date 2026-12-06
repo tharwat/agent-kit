@@ -109,6 +109,44 @@ class RunTests(unittest.TestCase):
         self.assertEqual(execute.call_count, 1)
         self.assertEqual([ticket['status'] for ticket in result['tickets']], ['incomplete', 'ready'])
 
+    def test_resume_finishes_an_owner_answer_interrupted_after_question_archiving(self):
+        directory = self.create()
+        record = runner.read_run(directory)
+        adapter = runner.Ticket(record, self.config['tickets'][0])
+        original_deadline = adapter.deadline
+        runner.write_json(adapter.root / 'question.json', {'question': 'Which value is required?'})
+        runner.write_json(adapter.root / 'contract.json', {'old': 'plan'})
+        with sqlite3.connect(directory / 'queue.sqlite') as db:
+            db.execute("UPDATE queue SET status='waiting_on_owner'")
+        replace = Path.replace
+        def interrupt(source, target):
+            result = replace(source, target)
+            if source.name == 'question.json':
+                raise RuntimeError('interrupted after question archive, before queue commit')
+            return result
+        with patch.object(Path, 'replace', interrupt):
+            with self.assertRaisesRegex(RuntimeError, 'interrupted after question archive'):
+                runner.answer_ticket(directory, 'TASK-1', 'Use one.')
+        self.assertFalse((adapter.root / 'question.json').exists())
+        self.assertTrue((adapter.root / 'answer-pending.json').is_file())
+        with sqlite3.connect(directory / 'queue.sqlite') as db:
+            self.assertEqual(db.execute('SELECT status FROM queue').fetchone()[0], 'waiting_on_owner')
+        def execute(run, ticket):
+            resumed = runner.Ticket(run, ticket)
+            self.assertEqual(resumed.deadline, original_deadline)
+            self.assertIn('Use one.', (resumed.state / 'decisions.md').read_text())
+            self.assertFalse((resumed.root / 'contract.json').exists())
+        with patch('symphony_run.execute_ticket', side_effect=execute) as worker:
+            result = runner.supervise(directory)
+        self.assertEqual(worker.call_count, 1)
+        self.assertEqual(result['status'], 'complete')
+        history = json.loads((adapter.root / 'decisions.json').read_text())
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]['answer'], 'Use one.')
+        self.assertFalse((adapter.root / 'answer-pending.json').exists())
+        self.assertTrue((adapter.root / 'decision-history/1/answer.json').is_file())
+        self.assertEqual(runner.read_run(directory), record)
+
     def test_status_identifies_its_actual_controller_and_recognizes_a_stopped_run(self):
         directory = self.create()
         root = self.project / '.claude/state/symphony'
@@ -121,6 +159,25 @@ class RunTests(unittest.TestCase):
         self.assertFalse(report['process_running'])
         self.assertEqual(report['tickets'][0]['status'], 'incomplete')
         self.assertIn('controller stopped', report['tickets'][0]['error'])
+
+    def test_expired_answer_recovery_does_not_block_an_independent_ready_ticket(self):
+        self.config['ticket_seconds'] = 1
+        self.config['tickets'].append({'id': 'TASK-2', 'title': 'Independent ticket', 'input': 'task.md'})
+        directory = self.create()
+        record = runner.read_run(directory)
+        adapter = runner.Ticket(record, self.config['tickets'][0])
+        runner.write_json(adapter.root / 'question.json', {'question': 'Which value?'})
+        runner.write_json(adapter.root / 'answer-pending.json', {'sequence': 1, 'entry': {
+            'question': {'question': 'Which value?'}, 'answer': 'One.', 'time': time.time()}})
+        with sqlite3.connect(directory / 'queue.sqlite') as db:
+            db.execute("UPDATE queue SET status='waiting_on_owner' WHERE id='TASK-1'")
+        with patch('symphony_run.time.time', return_value=adapter.deadline + 1), \
+                patch('symphony_run.execute_ticket') as execute:
+            result = runner.supervise(directory)
+        self.assertEqual([call.args[1]['id'] for call in execute.call_args_list], ['TASK-2'])
+        self.assertEqual([row['status'] for row in result['tickets']], ['incomplete', 'complete'])
+        self.assertEqual(json.loads((adapter.root / 'decisions.json').read_text())[0]['answer'], 'One.')
+        self.assertEqual(runner.read_run(directory), record)
 
     def test_project_relative_secret_globs_deny_files_inside_dependency_grants(self):
         dependency = self.project / 'node_modules/company'
@@ -142,6 +199,66 @@ class RunTests(unittest.TestCase):
                 patch('symphony_run.configuration_metadata', return_value={'servers': []}):
             with self.assertRaisesRegex(Incomplete, 'protected check input conflicts'):
                 runner.runtime_settings(self.project, self.config)
+
+    def test_protected_evaluator_cannot_be_exposed_by_a_tool_read_grant(self):
+        tools = self.project / 'tools'; tools.mkdir()
+        (tools / 'acceptance.py').write_text('assert True\n')
+        self.config['runtime']['tool_roots'] = [str(tools)]
+        self.config['checks'][0]['input_file'] = 'tools/acceptance.py'
+        with patch('symphony_run.symphony_identity', return_value='fixture-engine'):
+            with self.assertRaisesRegex(Incomplete, 'protected check input conflicts with a tool'):
+                runner.runtime_settings(self.project, self.config)
+
+    def test_npm_launcher_binds_and_checks_the_native_payload_on_resume(self):
+        npm = self.root / 'npm-codex'; (npm / 'bin').mkdir(parents=True)
+        launcher = npm / 'bin/codex.js'; launcher.write_text('// unchanged launcher fixture\n')
+        launcher.chmod(0o755)
+        runner.write_json(npm / 'package.json', {'name': '@openai/codex', 'version': '0.166.0'})
+        payload = self.root / 'native-codex.py'; shutil.copyfile(self.fake, payload); payload.chmod(0o755)
+        self.config['runtime']['codex'] = str(launcher)
+        execute = runner.execute
+        def resolve(argv, *args, **options):
+            if len(argv) > 2 and argv[1] == '-e' and 'createRequire' in argv[2]:
+                return subprocess.CompletedProcess(argv, 0, (str(payload) + '\n').encode(), b'')
+            return execute(argv, *args, **options)
+        with patch('symphony_run.execute', side_effect=resolve):
+            directory = self.create()
+        self.assertEqual(runner.read_run(directory)['runtime']['codex'], str(payload))
+        payload.write_text(payload.read_text() + '\n# changed native payload\n')
+        self.assertEqual(launcher.read_text(), '// unchanged launcher fixture\n')
+        with self.assertRaisesRegex(Incomplete, 'runtime executable changed'):
+            runner.read_run(directory)
+
+    def test_protected_input_with_glob_metacharacters_is_excluded_as_a_literal_filename(self):
+        literal = 'protected[1]?.py'
+        (self.project / literal).write_text('assert True\n')
+        (self.project / 'protected1x.py').write_text('public_value = 1\n')
+        git(self.project, 'add', '--all'); git(self.project, 'commit', '-qm', 'protected filename fixture')
+        self.config['checks'][0]['input_file'] = literal
+        runner.write_json(self.project / runner.CONFIG_NAME, self.config)
+        _, self.config = runner.read_config(self.project)
+        directory = self.create()
+        adapter = runner.Ticket(runner.read_run(directory), self.config['tickets'][0])
+        self.assertFalse((adapter.workspace / literal).exists())
+        self.assertTrue((adapter.workspace / 'protected1x.py').exists())
+        self.assertEqual(adapter.checks[0].input, 'assert True\n')
+
+    def test_custom_host_state_is_excluded_even_when_previously_committed(self):
+        host = self.project / 'custom[1]/runs'
+        (host / 'old/control').mkdir(parents=True)
+        (host / 'old/control/evaluator.py').write_text('assert True\n')
+        unrelated = self.project / 'src/custom[1]/runs'
+        unrelated.mkdir(parents=True)
+        (unrelated / 'model.py').write_text('public_value = 1\n')
+        git(self.project, 'add', '--all'); git(self.project, 'commit', '-qm', 'committed host-state fixture')
+        self.config['run_root'] = 'custom[1]/runs'
+        runner.write_json(self.project / runner.CONFIG_NAME, self.config)
+        _, self.config = runner.read_config(self.project)
+        directory = self.create()
+        adapter = runner.Ticket(runner.read_run(directory), self.config['tickets'][0])
+        self.assertFalse((adapter.workspace / 'custom[1]/runs').exists())
+        self.assertEqual((adapter.workspace / 'src/custom[1]/runs/model.py').read_text(), 'public_value = 1\n')
+        self.assertIn(str(host), adapter.settings['host_roots'])
 
     def test_incomplete_export_is_preserved_before_a_new_snapshot(self):
         directory = self.create()
