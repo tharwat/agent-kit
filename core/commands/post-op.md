@@ -72,6 +72,10 @@ and record what each probe covered, so a skip is visible.
   `docs/agent/defect-classes.md`, as a checklist, not from memory.
 - **Multi-writer and race.** Trace every writer/reader pair the diff touches, and each interleaving: read-then-write
   windows, mid-flight events, webhook replays, concurrent submissions. Name the ones accepted as bounded, and why.
+- **Retained state after recovery.** Re-walk `lifecycles` for changed writes, including writes through existing
+  helpers. Drive failure then recovery, repeated or sibling actions, and another writer changing the record;
+  inspect what the real reader still shows or does. Current status must match authoritative state, while intended
+  history stays distinguishable. An empty lifecycle list justified only by store reuse is an incomplete plan.
 - **Inventory audit.** Open `.claude/state/<ticket>/inventory.json` (`/operate` Phase 1 step 2) and `state_homes`
   in `plan-check.json` (triage Step 4.8), and walk the final diff against them:
   - the production lines each file gained are set against the page's `size`, and the diff adds no state, phase or

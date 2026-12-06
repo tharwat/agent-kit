@@ -19,6 +19,8 @@ installed version before an upgrade.
   executable; ambiguous implementation starts require reconciliation before another thread can launch.
 - Native profiles deny host controls despite overlapping read grants; custom host-state directories stay
   out of source exports, including when older state was committed.
+- Plan and final review trace changed writes through existing stores across recovery and independent
+  writers. Current status and intentional history need distinct lifecycle proofs; model validation is pending.
 
 ## 1.16.0 — 2026-12-05
 

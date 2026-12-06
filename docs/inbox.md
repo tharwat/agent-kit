@@ -8,6 +8,11 @@ own. Move each shipped lesson to the CHANGELOG entry that shipped it.
 
 ## Waiting
 
+- **Reusing a store hid a new lifecycle.** A plan recorded a new persistent result but called its lifecycle empty
+  because the helper already existed. Plan and final reviews accepted it; an independent replay found stale
+  failure guidance after recovery. A changed write needs create/change/clear proof through its real readers,
+  including recovery and independent writers. Store reuse does not remove that obligation; intended history
+  remains distinct from current status. The correction is prepared; model validation and release are pending.
 - **A blind pre-code check did not hold up on a large live ticket.** On replays of four past tickets it covered 59%
   of the first-draft bugs. Live, on a large ticket, it fully covered 6 of 38 and partly covered 11. In 4 cases its
   own expectations prescribed the defect. Its tests exercised one path each, so even the covered bugs got through.

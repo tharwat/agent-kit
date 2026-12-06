@@ -241,6 +241,10 @@ class Runtime:
                       'bugs; a separate tracker ticket is not repair. Disprove false reports with concrete evidence. '
                       'For EVERY prior finding return one resolution with repair/test or disproof evidence. '
                       'Unresolved real defects must also remain in findings. No speculative safeguards or style findings. '
+                      'Trace retained state through failure then recovery, repeated or sibling actions, and another '
+                      'writer changing the same record. Inspect the actual reader after each transition: current '
+                      'status follows authoritative state, while intended history remains distinguishable. Existing '
+                      'stores and helpers do not exempt changed writes from lifecycle proof. '
                       'Return vectors (specific hostile inputs and expected results) for a pre-code contract review; '
                       'return [] for vectors on a final-code review.\nMode: ' + mode + '\nContract:\n' + contract +
                       '\nPrior findings:\n' + json.dumps(prior))
@@ -254,6 +258,11 @@ class Runtime:
                           'and origin. Keep their ids stable when already reported. Do not claim a code defect '
                           'resolved merely because its repair is planned. Final code review will require actual '
                           'repair/disproof. The requested feature being absent from baseline is the work to do. '
+                          'Review lifecycle coverage for new or changed writes even through existing stores or '
+                          'helpers. A lifecycles_none reason based only on reuse is insufficient. Require concrete '
+                          'proof for applicable failure-to-recovery transitions, repeated or sibling actions, and '
+                          'another writer changing the record. Distinguish current status from intended history; '
+                          'retain the existing representation when it suffices. '
                           'Supply brief hostile input/expected-result vectors for the affected behavior. '
                           'plan_issues must be empty for ready. This is plan approval, never final-code approval.\n'
                           'Original request, plan and proof:\n' + contract + '\nPrior reports:\n' + json.dumps(prior))
