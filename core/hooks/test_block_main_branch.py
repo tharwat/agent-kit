@@ -301,6 +301,65 @@ class SeparateReleaseBranchTests(HookCase):
         self.assertAllowed('git diff origin/stable...HEAD')
         self.assertAllowed('git checkout stable')
 
+    def test_matching_and_wildcard_pushes_cover_both_protected_targets(self):
+        for command in ['git push origin :', 'git push origin +:',
+                        "git push origin 'refs/heads/*:refs/heads/*'",
+                        "git push origin 'refs/heads/feature/*:refs/heads/*'"]:
+            with self.subTest(command=command):
+                self.assertBlocked(command)
+        self.assertAllowed("git push origin 'refs/heads/feature/*:refs/heads/feature/*'")
+
+    def test_saved_and_command_line_push_mappings_are_protected(self):
+        repo = make_repo(self.project, 'push-mapping', 'feature/abc-2-work')
+        git(repo, 'config', 'remote.origin.push', 'HEAD:stable')
+        self.assertBlocked('git push origin', cwd=repo)
+        self.assertAllowed('git push origin HEAD:feature/abc-2-work', cwd=repo)
+        self.assertBlocked('git -c remote.origin.push=HEAD:integration push origin', cwd=repo)
+        self.assertBlocked('git -c remote.other.push=HEAD:stable -c remote.pushDefault=other push', cwd=repo)
+
+    def test_upstream_and_matching_defaults_cannot_bypass_protection(self):
+        repo = make_repo(self.project, 'push-defaults', 'feature/abc-3-work')
+        git(repo, 'config', 'branch.feature/abc-3-work.remote', 'origin')
+        git(repo, 'config', 'branch.feature/abc-3-work.merge', 'refs/heads/stable')
+        git(repo, 'config', 'push.default', 'upstream')
+        self.assertBlocked('git push', cwd=repo)
+        self.assertBlocked('git -c push.default=matching push origin', cwd=repo)
+        self.assertAllowed('git -c push.default=current push origin', cwd=repo)
+
+    def test_valueless_mirror_configuration_is_true(self):
+        self.assertBlocked('git -c remote.origin.mirror push origin')
+        self.assertAllowed('git -c remote.origin.mirror= push origin HEAD:feature/abc-1-nav')
+
+    def test_real_git_dry_run_confirms_matching_and_configured_destinations(self):
+        repo = make_repo(self.project, 'actual-push', 'feature/abc-4-work')
+        git(repo, '-c', 'user.name=Kit Test', '-c', 'user.email=kit@example.invalid',
+            '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-m', 'fixture')
+        bare = os.path.join(self.project, 'actual-origin.git')
+        git(self.project, 'init', '--bare', bare)
+        for branch in ('integration', 'stable'):
+            git(repo, 'branch', branch)
+        git(repo, 'remote', 'add', 'origin', bare)
+        git(repo, 'push', 'origin', 'integration', 'stable')
+        git(repo, 'config', 'remote.origin.push', 'HEAD:stable')
+        configured = subprocess.run(['git', '-C', repo, 'push', '--dry-run', '--porcelain', 'origin'],
+                                    capture_output=True, text=True, check=True).stdout
+        self.assertIn('refs/heads/stable', configured)
+        self.assertBlocked('git push origin', cwd=repo)
+        matching = subprocess.run(['git', '-C', repo, 'push', '--dry-run', '--porcelain', 'origin', ':'],
+                                  capture_output=True, text=True, check=True).stdout
+        self.assertIn('refs/heads/integration', matching)
+        self.assertIn('refs/heads/stable', matching)
+        self.assertBlocked('git push origin :', cwd=repo)
+
+
+class ValidReleaseRefTests(HookCase):
+    main_branch = 'integration'
+    release_branch = 'release+prod'
+
+    def test_valid_git_branch_with_plus_is_protected(self):
+        git(self.on_feature, 'check-ref-format', 'refs/heads/release+prod')
+        self.assertBlocked('git push origin HEAD:release+prod')
+
 
 if __name__ == "__main__":
     unittest.main()

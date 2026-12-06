@@ -1,6 +1,6 @@
 {
   "name": "expo-mobile",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Expo / React Native app: EAS QA, simulator and production builds, Maestro QA on simulators, and mobile checks for core commands.",
   "kind": "stack",
   "requires": [

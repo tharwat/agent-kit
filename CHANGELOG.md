@@ -6,6 +6,12 @@ installed version before an upgrade.
 
 ## 1.17.0-rc.1 — candidate, not released
 
+- Repair independent review findings: preflight discovers locally without creating a draft/worktree; legacy
+  attempts retain lock-recorded integration; remote completion is refreshed before reuse, and completed retained
+  branches are preserved before upgrades. Branch guards cover matching/wildcard and configured destinations,
+  including command-line overrides and Git-valid release names. Render 1.0.1, Supabase 1.0.2 and Expo Mobile 1.0.1
+  use the explicit production role for service, ledger and build checks; integration and QA evidence retain their
+  own scope. Production builds bind the approved source and artifact SHA. These repairs await independent validation.
 - Guided installation selects integration before reading its remote tree. Explicit `--integration-branch`,
   answers and saved policy take priority over remote-default metadata; slash-containing branch names survive.
   Existing install attempts cannot silently switch targets. Public guidance preserves both branch roles and

@@ -3094,6 +3094,9 @@ def select_integration_branch(target, explicit=None, answers=None):
         lock = read_lock(target)
         value = (lock or {}).get("answers", {}).get("facts", {}).get("MAIN_BRANCH")
     if not value:
+        attempt = earlier_attempt(target)
+        value = (attempt or {}).get("integration_branch")
+    if not value:
         value = git_out(target, "config", "--get", f"branch.{INSTALL_BRANCH}.agentKitIntegration")
     if not value:
         upstream = git_out(target, "rev-parse", "--symbolic-full-name", f"{INSTALL_BRANCH}@{{upstream}}")
@@ -3109,15 +3112,16 @@ def select_integration_branch(target, explicit=None, answers=None):
     return value
 
 
-def draft(kit, target, fresh=False, integration=None):
+def draft(kit, target, fresh=False, integration=None, read_only=False):
     """Answers the installer can find in the project, each `{value, source, evidence}`.
 
     Tracked files (package scripts, docs, CLAUDE.md, settings.json) are read from origin/<main> in the install
     worktree, which this creates. Local-only files (.mcp.json, .env*, settings.local.json) and the lanes are read from
-    the checkout. So the branch the checkout is on, and its uncommitted changes, never change the answers."""
+    the checkout. So the branch the checkout is on, and its uncommitted changes, never change the answers.
+    read_only is preliminary local discovery for preflight, not an install draft from the remote tree."""
     target = main_checkout(os.path.abspath(target))
     main_branch = select_integration_branch(target, integration)
-    saved_policy = read_lock(target) or git_out(target, "config", "--get",
+    saved_policy = read_lock(target) or (earlier_attempt(target) or {}).get("integration_branch") or git_out(target, "config", "--get",
                                               f"branch.{INSTALL_BRANCH}.agentKitIntegration") or git_out(
                                                   target, "rev-parse", "--symbolic-full-name",
                                                   f"{INSTALL_BRANCH}@{{upstream}}")
@@ -3125,7 +3129,7 @@ def draft(kit, target, fresh=False, integration=None):
     lane_parents = {os.path.dirname(w["path"]) for w in lanes_all}
     lane_dir = posix(os.path.relpath(next(iter(lane_parents)), target)) if len(lane_parents) == 1 else None
     try:
-        wt = install_worktree(target, main_branch, lane_dir, fresh=fresh)
+        wt = target if read_only else install_worktree(target, main_branch, lane_dir, fresh=fresh)
     except KitError as exc:
         raise KitError(f"{exc}. Run preflight first: it lists what the install needs")
     sc = scan(kit, wt)
@@ -3181,7 +3185,9 @@ def draft(kit, target, fresh=False, integration=None):
     # Packs: the scan's matches, the ticket pack, and worktrees when the checkout has any.
     creds = credential_files(target)
     notes = {"packs": {}, "packs_to_ask": [], "local_only": {}, "install_worktree": wt, "credential_files": creds,
-             "read_from": f"origin/{main_branch} (in {wt}); local-only files from {target}"}
+             "read_from": (f"local preflight discovery in {target}; selected integration origin/{main_branch}"
+                           if read_only else f"integration target origin/{main_branch}; reading {INSTALL_BRANCH} "
+                           f"at {git_out(wt, 'rev-parse', 'HEAD')} (in {wt}); local-only files from {target}")}
     if here and here != main_branch:
         notes["checkout_branch"] = (f"your checkout is on {here}; the install reads origin/{main_branch}, so that "
                                     "branch's changes are not part of it")
@@ -3305,14 +3311,17 @@ def preflight(kit, target, answers=None, integration=None):
                                    if dirty else "clean"), blocker=False)
     attempt = earlier_attempt(target, main_branch)
     if attempt and attempt["finished"]:
-        add("finished install worktree", True, f"{attempt['path']} (kit {attempt['kit_version'] or '?'}) already "
+        location = attempt['path'] or f"branch {INSTALL_BRANCH} (no worktree)"
+        add("finished install worktree", True, f"{location} (kit {attempt['kit_version'] or '?'}) already "
             f"landed on {main_branch}. The next apply or upgrade parks it (renamed, never deleted) and starts from "
             f"{main_branch}; no "
             "question needed. The owner can remove the parked folder later with `git worktree remove <path>`",
             blocker=False)
     elif attempt:
-        add("earlier install attempt", True, f"{attempt['path']} (kit {attempt['kit_version'] or 'not applied yet'}, "
-            f"{attempt['changed']} uncommitted change(s)). Ask the owner: continue it (keeps its work, but it was "
+        location = attempt['path'] or f"branch {INSTALL_BRANCH} (no worktree)"
+        add("earlier install attempt", True, f"{location} (kit {attempt['kit_version'] or 'not applied yet'}, "
+            f"{attempt['changed']} uncommitted change(s)). This uses cached refs; draft refreshes integration first. "
+            "If still unfinished, reuse a recorded choice or ask the owner: continue it (keeps its work, but it was "
             "built with that kit and those answers) or start fresh (draft --fresh parks it, renamed, never "
             "deleted; its hand work can be reused after the new page is approved)", blocker=False)
     wts = worktrees(target)
@@ -3357,7 +3366,7 @@ def preflight(kit, target, answers=None, integration=None):
         add("credential files the guard doesn't block", True, "; ".join(f"{c['file']} ({c['why']})" for c in creds) +
             ". Propose the guide's secret-files decision", blocker=False)
     # MCP servers the chosen packs need: present (exactly, by prefix or through mcp_map)?
-    ans = answers or draft(kit, target)
+    ans = answers or draft(kit, target, integration=main_branch, read_only=True)
     facts = unwrap_facts({k: v for k, v in ans.get("facts", {}).items()
                           if not (isinstance(v, dict) and v.get("source") == "ask" and v.get("value") in (None, ""))})
     ticket = facts.get(TICKET_FACT, "jira")
@@ -3436,7 +3445,19 @@ def earlier_attempt(top, main_branch=None):
             lock = read_lock(w["path"]) if os.path.isfile(tpath(w["path"], LOCK_PATH)) else None
             changed = len((git_out(w["path"], "status", "--porcelain") or "").splitlines())
             return {"path": w["path"], "kit_version": (lock or {}).get("kit", {}).get("version"), "changed": changed,
+                    "integration_branch": (lock or {}).get("answers", {}).get("facts", {}).get("MAIN_BRANCH"),
                     "finished": install_landed(top, main_branch, changed)}
+    if git_out(top, "rev-parse", "--verify", "--quiet", f"refs/heads/{INSTALL_BRANCH}") is not None:
+        text = git_out(top, "show", f"{INSTALL_BRANCH}:{LOCK_PATH}")
+        try:
+            lock = json.loads(text) if text else {}
+        except ValueError:
+            lock = {}
+        if not isinstance(lock, dict) or not isinstance(lock.get('files', {}), dict):
+            raise KitError(f"{INSTALL_BRANCH}:{LOCK_PATH} is not a valid saved install lock")
+        return {"path": None, "kit_version": lock.get("kit", {}).get("version"), "changed": 0,
+                "integration_branch": lock.get("answers", {}).get("facts", {}).get("MAIN_BRANCH"),
+                "finished": install_landed(top, main_branch, 0)}
     return None
 
 
@@ -3453,13 +3474,15 @@ def park_attempt(top, attempt):
     """Rename an earlier install worktree and its branch aside (never deleted), so a fresh run can start."""
     tag = attempt.get("kit_version") or "earlier"
     suffix, n = tag, 1
-    while os.path.exists(f"{attempt['path']}-{suffix}") or \
+    while (attempt['path'] and os.path.exists(f"{attempt['path']}-{suffix}")) or \
             git_out(top, "rev-parse", "--verify", "--quiet", f"refs/heads/{INSTALL_BRANCH}-{suffix}") is not None:
         n += 1
         suffix = f"{tag}-{n}"
-    new_path = f"{attempt['path']}-{suffix}"
-    for args in (["worktree", "move", attempt["path"], new_path], ["branch", "-m", INSTALL_BRANCH,
-                                                                   f"{INSTALL_BRANCH}-{suffix}"]):
+    new_path = f"{attempt['path']}-{suffix}" if attempt['path'] else None
+    operations = [["branch", "-m", INSTALL_BRANCH, f"{INSTALL_BRANCH}-{suffix}"]]
+    if attempt['path']:
+        operations.insert(0, ["worktree", "move", attempt["path"], new_path])
+    for args in operations:
         rc, _o, err = git_run(top, *args)
         if rc:
             raise KitError(f"git {' '.join(args)} failed: {err}. Close any session working in {attempt['path']} "
@@ -3472,8 +3495,9 @@ def install_worktree(target, main_branch, worktree_dir=None, fresh=False):
     with `fresh`, parked aside first (renamed, never deleted). The checkout's env files are linked in, so tests run
     there as they do in the checkout."""
     top = main_checkout(os.path.abspath(target))
-    attempt = earlier_attempt(top, main_branch)
-    recorded = git_out(top, "config", "--get", f"branch.{INSTALL_BRANCH}.agentKitIntegration")
+    attempt = earlier_attempt(top)
+    recorded = (attempt or {}).get("integration_branch") or git_out(
+        top, "config", "--get", f"branch.{INSTALL_BRANCH}.agentKitIntegration")
     if not recorded:
         upstream = git_out(top, "rev-parse", "--symbolic-full-name", f"{INSTALL_BRANCH}@{{upstream}}")
         prefix = "refs/remotes/origin/"
@@ -3481,9 +3505,16 @@ def install_worktree(target, main_branch, worktree_dir=None, fresh=False):
     if recorded and recorded != main_branch and not (attempt and fresh):
         raise KitError(f"existing install branch targets {recorded}, not {main_branch}; preserve it and use "
                        "draft --fresh to park its worktree before changing the integration target")
+    if attempt and not recorded and not fresh:
+        raise KitError("existing install branch has no recorded integration target; use draft --fresh to "
+                       "preserve it before starting from the selected integration branch")
+    rc, _o, err = git_run(top, "fetch", "origin", main_branch)
+    if rc:
+        raise KitError(f"git fetch origin {main_branch} failed: {err}")
+    attempt = earlier_attempt(top, main_branch)
     if attempt and (fresh or attempt["finished"]):
         park_attempt(top, attempt)
-    elif attempt:
+    elif attempt and attempt['path']:
         link_env_files(top, attempt["path"])
         return attempt["path"]
     if worktree_dir and worktree_dir != "none" and os.path.isdir(os.path.join(top, worktree_dir)):
@@ -3491,9 +3522,6 @@ def install_worktree(target, main_branch, worktree_dir=None, fresh=False):
     else:
         path = os.path.join(os.path.dirname(top), os.path.basename(top) + "-agent-kit-install")
     path = free_path(path)
-    rc, _o, err = git_run(top, "fetch", "origin", main_branch)
-    if rc:
-        raise KitError(f"git fetch origin {main_branch} failed: {err}")
     exists = git_out(top, "rev-parse", "--verify", "--quiet", f"refs/heads/{INSTALL_BRANCH}") is not None
     args = ["worktree", "add", path, INSTALL_BRANCH] if exists else \
         ["worktree", "add", "-b", INSTALL_BRANCH, path, f"origin/{main_branch}"]

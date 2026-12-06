@@ -249,12 +249,16 @@ the lens below).
 
 ## /release
 
-Migrations went live before their PRs merged, so a release ships no schema. It checks that the schema and
-`<MAIN_BRANCH>` agree:
+Migrations went live before their PRs merged, so a release ships no schema. Compare the live schema with the
+explicit production release SHA on `origin/<RELEASE_BRANCH>` selected by core `/release`, preserving its branch
+restrictions and G1 scope. `<MAIN_BRANCH>` is the integration target; it does not establish production alignment.
 
 - **Ledger.** `list_migrations` holds every migration in the range (`supabase-cli`: `supabase migration list`
-  shows local and remote in step). A live migration that isn't on `origin/<MAIN_BRANCH>` is from a held or
-  abandoned branch: list it, with its ticket.
+  shows local and remote in step). Read the release SHA's migration files, not whichever branch is checked out.
+  List every live migration absent from that release SHA with its ticket and disposition: integration-only and
+  pending promotion, held, abandoned, or unknown. Do not call integration-only migrations abandoned or mark the
+  production ledger aligned because they are on `<MAIN_BRANCH>`. Missing provenance is NEEDS_CONTEXT; an
+  unexplained schema/code difference remains a release condition. This check does not authorize a schema backout.
 - **Backouts.** Every migration in the range has a `-- Backout:` that really reverses it, read step by step. A
   backout that loses data is G5 and needs a snapshot.
 - **G5 steps** in the range were applied after their own PR merged, with the owner's recorded yes.
@@ -262,7 +266,7 @@ Migrations went live before their PRs merged, so a release ships no schema. It c
 - **Rollback plan, schema part:** each backout, newest first, and who runs it. Rolling code back doesn't roll the
   schema back; additive schema can stay.
 
-`Pack sections:` line: `supabase: <n> migrations live · ledger = <MAIN_BRANCH> ✅ | unmerged: <names> · backouts ✅ · privileges ✅`.
+`Pack sections:` line: `supabase: <n> migrations live · ledger = <RELEASE_BRANCH> at <release-sha> ✅ | absent from release: <names and dispositions> · backouts ✅ · privileges ✅`.
 
 ## /operate
 

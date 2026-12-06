@@ -69,19 +69,21 @@ the remote default alone does not establish production intent. Use `none` when n
 Record the role decisions and their source in the install decisions. Integration does not authorize promotion
 or access to a protected production branch.
 
-**An earlier install attempt** (preflight lists one when an `agent-kit/install` worktree exists): ask the owner one
-question, before anything else.
+**An earlier install attempt** (a retained `agent-kit/install` branch or worktree): preflight uses cached refs.
+`draft` refreshes the selected integration target before deciding whether that attempt already landed. Do not ask
+for a continuation decision based only on stale refs. If it remains unfinished, reuse the owner's recorded
+choice; otherwise ask one question before applying changes:
 - **Continue it.** Pro: keeps its work. Con: it was built with that kit version and those answers.
 - **Start fresh.** Pro: a clean run with the current kit's review page. Con: its hand work is redone, though it can
   be reused once the new page is approved.
 
-For a fresh start, run `draft` with `--fresh`. It parks the old worktree and branch under the old kit version
+For a fresh start, run `draft` with `--fresh`. It parks the old branch and any remaining worktree under the old kit version
 (renamed, never deleted). Don't read the parked folder before the owner approves the new page; in Step 4, reuse its
 hand work where it matches what they decided.
 
 **A finished install worktree** (the install branch already landed on the configured integration target):
 no question. The next `draft` parks it and starts from that target, so an upgrade never builds on the old
-branch. Other worktrees are never touched: when a lane already sits at the install path, the install goes next to it
+branch. A retained branch whose worktree was removed is preserved the same way. Other worktrees are never touched: when a lane already sits at the install path, the install goes next to it
 (`agent-kit-install-2`). Never move or commit a lane's work to make room.
 
 Then do its **agent checks**: one read call through each MCP server it names (for Jira, fetch any issue). A server

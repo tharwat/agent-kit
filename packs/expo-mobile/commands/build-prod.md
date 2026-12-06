@@ -16,6 +16,11 @@ failed send prints one line and never fails the command.
 
 ## Step 0: Pre-flight
 
+0. **Production source.** Resolve `<RELEASE_BRANCH>` from explicit existing project policy or recorded install
+   decisions, as core `/release` does. `none` needs a release decision; never infer it from `<MAIN_BRANCH>` or the
+   remote default. Respect forbidden targets even if a branch fact names one. Fetch the permitted release ref and
+   record its exact SHA. The build workspace must have that HEAD and no uncommitted source changes; otherwise stop
+   with the mismatch and the action needed to prepare it. Do not switch branches or discard work automatically.
 1. **Promotion block.** Ticket op **search** `labels: [<PROMOTION_BLOCK_LABEL>]`, `open: true`. Any result → stop.
    Name each ticket: a Critical-System change failed its build QA and isn't fixed.
 2. **Unchecked mobile changes.** Ticket op **search** `labels: [<NEEDS_BUILD_QA_LABEL>]`, `open: any`. Each result
@@ -33,9 +38,10 @@ failed send prints one line and never fails the command.
 
 ## Step 1: G1, before building
 
-Ask the owner one question:
+Reuse an existing G1 yes only when it explicitly covers these production builds at this release SHA. Otherwise
+ask the owner one question:
 
-> Start **production** builds for iOS and Android from `<MAIN_BRANCH>` at `<short sha>`? Not yet checked on a build:
+> Start **production** builds for iOS and Android from `<RELEASE_BRANCH>` at `<release-sha>`? Not yet checked on a build:
 > <tickets from step 0.2, or "none">. Nothing is submitted without a second yes per platform.
 > - **Yes, build.** Pro: store-ready artifacts in ~20–40 minutes. Con: uses EAS build credits.
 > - **No.** Pro: nothing changes. Con: the release waits.
@@ -43,6 +49,9 @@ Ask the owner one question:
 No clear yes → stop with `Owner action: none — production build not approved`.
 
 ## Step 2: Build both, in the background
+
+Immediately before each build, confirm the workspace still has the approved release HEAD and no uncommitted
+source changes. A mismatch stops that build; an earlier yes cannot approve another SHA.
 
 ```bash
 <EAS_CLI> build --profile <EAS_PROFILE_PROD> --platform ios --non-interactive
@@ -54,8 +63,9 @@ final. Take each build ID from the first output lines. Notify `📦 Production b
 
 As each finishes:
 
-- **Finished** → notify `⏸️ <platform> production build <id> ready — waiting for the owner's approval to submit`.
-  Don't submit.
+- **Finished** → read that build's `gitCommitHash` using `<EAS_CLI> build:view <id> --json`. It must equal the
+  approved release SHA; missing or different provenance blocks submission. With matching provenance, notify
+  `⏸️ <platform> production build <id> ready — waiting for the owner's approval to submit`. Don't submit.
 - **Failed** → notify `❌ <platform> production build <id> failed — https://expo.dev/accounts/<EAS_ACCOUNT>/projects/<EAS_PROJECT_SLUG>/builds/<id>`.
 
 ## Step 3: G1, per platform
@@ -79,7 +89,7 @@ In the background, with the exact `--id`, never `--latest`. Notify `✅ <platfor
 ## Step 5: Report
 
 ```
-BUILD PROD: <sha>
+BUILD PROD: <RELEASE_BRANCH> at <release-sha>
 iOS:     <id> — ✅ submitted to App Store Connect | ⏭️ held by owner | ❌ <failed step>
 Android: <id> — ✅ submitted to Google Play | ⏭️ held by owner | ❌ <failed step>
 Not yet checked on a build: <tickets> | none
