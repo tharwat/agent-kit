@@ -329,8 +329,10 @@ each safety flag; and what a person sees. Each unanswered question goes to the o
 `lifecycles` entry per state. A new or changed write to an existing store counts, including retained status,
 errors and progress shown to a person. Reusing a store or helper is not a reason for `lifecycles_none`. Trace
 failure then recovery, repeated or sibling actions, and another writer changing the same record. Current status
-must follow authoritative state; intentional history must remain distinguishable from current status. Give each
-applicable transition a proof through its real reader. **A state with more than two values that more than one
+must follow authoritative state. Treat retained status, errors and guidance as current by default: retire or update
+them when their condition ends. A history exception needs an explicit request or existing project policy and a
+reader that unmistakably presents a past event; the proposed plan, a comment or a new test cannot supply that
+intent. Give each applicable transition a proof through its real reader. **A state with more than two values that more than one
 place reads is stored.** One
 function is its only writer, with a table of allowed moves that refuses every other move and a test for each row,
 and every reader uses the state alone, never the fields it used to be worked out from.

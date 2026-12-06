@@ -74,8 +74,10 @@ and record what each probe covered, so a skip is visible.
   windows, mid-flight events, webhook replays, concurrent submissions. Name the ones accepted as bounded, and why.
 - **Retained state after recovery.** Re-walk `lifecycles` for changed writes, including writes through existing
   helpers. Drive failure then recovery, repeated or sibling actions, and another writer changing the record;
-  inspect what the real reader still shows or does. Current status must match authoritative state, while intended
-  history stays distinguishable. An empty lifecycle list justified only by store reuse is an incomplete plan.
+  inspect what the real reader still shows or does. Retained status, errors and guidance are current by default
+  and must retire or update when their condition ends. Accept history only with an explicit request or existing
+  project policy and a reader that clearly presents a past event. A plan, comment or test asserting retention
+  does not establish that intent. An empty lifecycle list justified only by store reuse is an incomplete plan.
 - **Inventory audit.** Open `.claude/state/<ticket>/inventory.json` (`/operate` Phase 1 step 2) and `state_homes`
   in `plan-check.json` (triage Step 4.8), and walk the final diff against them:
   - the production lines each file gained are set against the page's `size`, and the diff adds no state, phase or

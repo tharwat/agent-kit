@@ -25,7 +25,9 @@ installed version before an upgrade.
 - Native profiles deny host controls despite overlapping read grants; custom host-state directories stay
   out of source exports, including when older state was committed.
 - Plan and final review trace changed writes through existing stores across recovery and independent
-  writers. Current status and intentional history need distinct lifecycle proofs; model validation is pending.
+  writers. Retained errors/status retire or update when resolved by default; a history exception needs explicit
+  product policy and visibly past-event presentation. A plan or test cannot create that intent. Earlier measured
+  guidance still failed quality; this stronger correction awaits model validation.
 
 ## 1.16.0 — 2026-12-05
 
