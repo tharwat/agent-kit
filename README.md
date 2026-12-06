@@ -79,9 +79,14 @@ content is kept, and the kit's rules go in a separate `CLAUDE.kit.md` that `CLAU
 
 **Requirements:**
 - Python 3.9+, Node 18+ and git.
-- A ticket system. v1 supports **Jira** through the Atlassian MCP server.
+- A ticket pack: **Jira** through Atlassian MCP, or **local-tickets** using local Markdown without an account.
 - `/discharge` needs a GitHub remote and the `gh` CLI. Without them, everything else still works, and you open and merge
   PRs by hand.
+
+The opt-in [Symphony runner](packs/symphony/pack.md) provides a configured unattended queue, built-in
+isolated local/GitHub PR delivery and restart recovery. It requires Python 3.11+, Codex CLI 0.166.0 and a
+separately installed Symphony v0.0.3 runtime. See the [complete local example](packs/symphony/docs/unattended-example.md).
+Installation and deterministic fixture results do not establish generated application quality or production readiness.
 
 ## After installing
 
@@ -252,7 +257,8 @@ rules, commands, hooks and Project facts, and extend core commands through `.cla
 
 | Pack | Adds | Commands |
 |---|---|---|
-| `jira` | Ticket operations (get, comment, close, label, search, create) mapped to the Atlassian MCP server. Required in v1 | |
+| `jira` | Ticket operations mapped to the Atlassian MCP server; alternative to local-tickets | |
+| `local-tickets` | Local Markdown ticket inputs and records without an account or hosted tracker | |
 | `supabase` | RLS and grant rules, a migration-guard overlay, additive migrations applied before merge, a function-grants CI check | |
 | `render` | Post-merge deploy and log checks, release checks, runtime-memory notes | |
 | `expo-mobile` | EAS builds and Maestro QA for iOS and Android | `/build-qa`, `/build-qa-sim`, `/build-prod`, `/mobile-qa` |
@@ -262,7 +268,7 @@ rules, commands, hooks and Project facts, and extend core commands through `.cla
 | `node-esm` | ESM and Node rules for code with no compiler; a dependency vulnerability audit in `/security` and `/release` | |
 | `notify-telegram` | Outcome notifications to one Telegram chat per project, plus a ping when a run waits on you (a permission prompt or idle). A failed send never fails a command | |
 | `worktrees` | Parallel sessions in git worktrees: safe sync to `main`, env-file links, a guard against writing to the main checkout | `/worktree` |
-| `symphony` | Durable local recovery host library; requires a trusted project adapter for isolation, review and authorized delivery | Host library only; starts no service |
+| `symphony` | Configured unattended queue, restricted runtime, independent review, recovery and local or GitHub PR delivery | `/unattended` |
 | `ticket-trains` | Plan a batch of independent tickets in one sitting, run them unattended (fresh sandboxed session per command, nothing live, nothing merged), and review each on return, starting with what the run set aside | `/ticket-train-create`, `/ticket-train-triage`, `/ticket-train-run`, `/ticket-train-report`, `/ticket-train-review`, `/ticket-train-status` |
 | `hardening` | Deep-security mode: required peer review per ticket and a release-wide edge-case analysis | `/hardening`, `/hardening-analysis` |
 | `turnstile` | Cloudflare Turnstile bot protection for sign-up, login, OTP and other public forms: Cloudflare's setup skill, plus server-side token checks in `/triage`, `/security` and `/verify`. Works on any host | |
@@ -280,9 +286,9 @@ python3 .github/scripts/make_skill_links.py
 To keep a command Claude-only, list it in `.agents/claude-only.txt`. CI (`skill-link-check.yml`) fails if a wrapper
 is missing, stale or hand-copied, if `AGENTS.md` drifts from the rules it restates, or if the word budget is exceeded.
 
-The optional **symphony** pack installs a durable host integration library. It requires a trusted local project
-adapter for isolation, independent review and authorized effects; installation starts no agent or service. See
-[packs/symphony/pack.md](packs/symphony/pack.md) for the contract and current limits. All workflows continue
+The optional **symphony** pack installs a runnable unattended queue with built-in adapters. Supply local ticket
+inputs, required checks, a delivery policy and explicit resource limits; installation starts no agent or service.
+See [packs/symphony/pack.md](packs/symphony/pack.md) for supported runtimes and current limits. All workflows continue
 already authorized steps, provide progress at least every 60 seconds and end with an explicit work status.
 
 ## Upgrading

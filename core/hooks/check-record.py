@@ -546,8 +546,8 @@ def cmd_show(project, kind, ticket):
     return 0
 
 
-def completion_problems(project, ticket, text, fingerprint, result):
-    """Structural evidence check; worker-authored records are not a trust boundary."""
+def gate_problems(text, fingerprint, result, independent_pending=False):
+    """Check static gate rows. Only the trusted host uses independent_pending before its own review."""
     out = []
     required = {"Self-red-team", "Contract audit", "Observability", "Security", "API Contract",
                 "Migration Guard", "Compliance", "Docs Update", "Test", "Mock Fidelity", "Code review"}
@@ -565,6 +565,8 @@ def completion_problems(project, ticket, text, fingerprint, result):
             out.append("post-op.md is missing gate: " + gate)
             continue
         status, evidence = cells[0], " ".join(cells[1:]).strip()
+        if gate == "Code review" and independent_pending:
+            continue
         if "Skipped" in status:
             allowed = gate in {"API Contract", "Migration Guard", "Compliance", "Docs Update", "Mock Fidelity"}
             allowed = allowed or (docs_only and gate in {"Self-red-team", "Contract audit", "Code review"})
@@ -582,6 +584,13 @@ def completion_problems(project, ticket, text, fingerprint, result):
                           (status == "✅ Accepted by owner" and result == "escalate"))
         if not passed or not evidence:
             out.append("post-op.md gate has no passing result and evidence: " + gate)
+    return out
+
+
+def completion_problems(project, ticket, text, fingerprint, result):
+    """Structural evidence check; worker-authored records are not a trust boundary."""
+    out = gate_problems(text, fingerprint, result)
+    docs_only = fingerprint == "none (no reviewable change)"
     data, _ = load_json(project, ticket, "completion.json", out)
     if not isinstance(data, dict):
         return out

@@ -1,7 +1,7 @@
 {
   "$schema": "../schemas/pack.schema.json",
   "name": "core",
-  "version": "1.16.0",
+  "version": "1.17.0-rc.1",
   "description": "The workflow core: triage, operate, post-op, peer-review, discharge and the supporting commands, rules, hooks and Claude/Codex sync. Always installed.",
   "kind": "core",
   "requires": [],
@@ -13,7 +13,7 @@
     {"name": "PROJECT_SUMMARY", "meaning": "One line on what the product does", "example": "Invoicing for small agencies", "required": true,
      "ask": "In one line, what does this product do?"},
     {"name": "TICKET_SYSTEM", "meaning": "The installed ticket pack", "example": "jira", "default": "jira", "required": true,
-     "ask": "Which ticket system does this project use? (v1 supports jira)"},
+     "ask": "Which ticket system does this project use: local-tickets (no account) or jira?"},
     {"name": "TICKET_PREFIX", "meaning": "Ticket key prefix (keys look like ABC-123)", "example": "ABC", "required": true,
      "ask": "What is the ticket key prefix (the ABC in ABC-123)?"},
     {

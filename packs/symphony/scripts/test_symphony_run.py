@@ -1,0 +1,220 @@
+# Copyright 2026 Tharwat Abdul-Malik. Part of agent-kit (MIT License).
+"""Exercise the installed queue/adapter; optional real Symphony uses only a scripted Codex fixture."""
+import importlib.util
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+KIT = HERE.parents[2]
+sys.path[:0] = [str(KIT / 'core/scripts'), str(KIT / 'tests')]
+from workflow_controller import Incomplete
+from workflow_workspace import git
+import symphony_run as runner
+from kit_testlib import full_answers, run as installer_run
+
+
+@unittest.skipIf(sys.version_info < (3, 11), 'optional restricted runner requires Python 3.11')
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.project = self.root / 'project'
+        self.project.mkdir()
+        answers = full_answers(str(KIT), ['symphony'])
+        answers['facts']['TICKET_SYSTEM'] = 'local-tickets'
+        answers['facts'] = {key: value for key, value in answers['facts'].items() if not key.startswith('JIRA_')}
+        answers['facts']['TEST_COMMANDS'] = ['.: python3 -B -m unittest discover -s tests']
+        path = self.root / 'answers.json'
+        path.write_text(json.dumps(answers))
+        code, out, err = installer_run(['apply', '--kit', str(KIT), '--target', str(self.project), '--answers', str(path)])
+        self.assertEqual(code, 0, out + err)
+        (self.project / 'main.py').write_text('value = 0\n')
+        (self.project / 'task.md').write_text('Set main.value to one. No live services.\n')
+        git(self.project, 'init', '-q', '-b', 'main')
+        git(self.project, 'add', '.')
+        git(self.project, 'commit', '-qm', 'fixture project')
+        self.config = runner.initial_config(self.project)
+        self.config['checks'] = [{'name': 'actual-behavior', 'argv': [sys.executable, '-B', '-c', 'import main;assert main.value == 1']}]
+        self.config['tickets'] = [{'id': 'TASK-1', 'title': 'Set the value', 'input': 'task.md'}]
+        self.fake = self.root / 'fake-codex.py'
+        shutil.copyfile(HERE / 'test_runner_fixture.py', self.fake)
+        self.fake.chmod(0o755)
+        spec = importlib.util.spec_from_file_location('record_fixture', KIT / 'core/hooks/test_check_record.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.fake.with_suffix('.forms.json').write_text(json.dumps({'triage': module.GOOD['triage'],
+            'operate': module.GOOD['operate'], 'plan': module.PLAN_CHECK, 'inventory': module.INVENTORY,
+            'fingerprint': module.FP, 'gates': module.GATES}))
+        self.config['runtime']['codex'] = str(self.fake)
+        self.config['runtime']['symphony'] = os.environ.get('SYMPHONY_TEST_BINARY', str(self.fake))
+
+    def create(self, name='fixture', sessions=5):
+        with patch('symphony_run.native_probe', return_value={'fixture': True}), patch('symphony_run.symphony_identity',
+                side_effect=lambda path: hashlib.sha256(Path(path).read_bytes()).hexdigest()):
+            return runner.create_run(self.project, self.config, name, 90, sessions, 20)
+
+    def test_init_derives_real_multiline_installed_test_commands(self):
+        config = runner.initial_config(self.project)
+        self.assertEqual(config['checks'][0]['directory'], '.')
+        self.assertEqual(config['checks'][0]['argv'][-1], 'python3 -B -m unittest discover -s tests')
+        self.assertFalse((self.project / '.mcp.json').exists())
+        self.assertIn('Ticket operations — local files', (self.project / '.claude/rules/ticket-ops.md').read_text())
+
+    def test_queue_parks_a_question_continues_ready_work_and_reuses_original_limits(self):
+        self.config['tickets'].append({'id': 'TASK-2', 'title': 'Another independent value', 'input': 'task.md'})
+        directory = self.create()
+        seen = []
+        deadlines = {}
+        def execute(record, ticket):
+            seen.append(ticket['id'])
+            adapter = runner.Ticket(record, ticket)
+            deadlines[ticket['id']] = adapter.deadline
+            if ticket['id'] == 'TASK-1' and not (adapter.root / 'decisions.json').exists():
+                runner.write_json(adapter.root / 'question.json', {'question': 'Which value does the product require?'})
+                raise runner.WaitingOnOwner('Which value does the product require?')
+        with patch('symphony_run.execute_ticket', side_effect=execute):
+            result = runner.supervise(directory)
+        self.assertEqual(seen, ['TASK-1', 'TASK-2'])
+        self.assertEqual([ticket['status'] for ticket in result['tickets']], ['waiting_on_owner', 'complete'])
+        original = runner.read_run(directory)
+        original_deadline = deadlines['TASK-1']
+        answer = runner.answer_ticket(directory, 'TASK-1', 'Use one for the product value.')
+        self.assertEqual(answer['deadline'], original_deadline)
+        self.assertEqual(runner.read_run(directory), original)
+        with patch('symphony_run.execute_ticket', side_effect=execute):
+            result = runner.supervise(directory)
+        self.assertEqual(seen, ['TASK-1', 'TASK-2', 'TASK-1'])
+        self.assertEqual(deadlines['TASK-1'], original_deadline)
+        self.assertEqual(result['status'], 'complete')
+        self.assertFalse(result['process_running'])
+        projection = directory / 'workspaces/TASK-1/.claude/state/TASK-1/decisions.md'
+        self.assertIn('Use one for the product value.', projection.read_text())
+
+    def test_operator_stop_does_not_start_another_ticket(self):
+        self.config['tickets'].append({'id': 'TASK-2', 'title': 'Second independent task', 'input': 'task.md'})
+        directory = self.create()
+        with patch('symphony_run.execute_ticket', side_effect=runner.Interrupted('operator stopped')) as execute:
+            result = runner.supervise(directory)
+        self.assertEqual(execute.call_count, 1)
+        self.assertEqual([ticket['status'] for ticket in result['tickets']], ['incomplete', 'ready'])
+
+    def test_status_identifies_its_actual_controller_and_recognizes_a_stopped_run(self):
+        directory = self.create()
+        root = self.project / '.claude/state/symphony'
+        with runner.repository_lock(root, directory):
+            self.assertTrue(runner.run_report(directory)['process_running'])
+            self.assertFalse(runner.repository_running(root, directory / 'other-run'))
+        with sqlite3.connect(directory / 'queue.sqlite') as db:
+            db.execute("UPDATE queue SET status='running'")
+        report = runner.run_report(directory)
+        self.assertFalse(report['process_running'])
+        self.assertEqual(report['tickets'][0]['status'], 'incomplete')
+        self.assertIn('controller stopped', report['tickets'][0]['error'])
+
+    def test_incomplete_export_is_preserved_before_a_new_snapshot(self):
+        directory = self.create()
+        partial = directory / 'workspaces/TASK-1'
+        partial.mkdir(parents=True)
+        (partial / 'partial.txt').write_text('preserve interrupted export')
+        adapter = runner.Ticket(runner.read_run(directory), self.config['tickets'][0])
+        self.assertEqual((adapter.workspace / 'main.py').read_text(), 'value = 0\n')
+        preserved = list(partial.parent.glob('TASK-1.partial-*'))
+        self.assertEqual(len(preserved), 1)
+        self.assertEqual((preserved[0] / 'partial.txt').read_text(), 'preserve interrupted export')
+
+    def test_run_policy_inputs_and_control_hashes_are_immutable(self):
+        directory = self.create()
+        record = runner.read_run(directory)
+        self.assertEqual(record['max_sessions'], 5)
+        (directory / 'inputs/TASK-1.md').write_text('changed scope')
+        with self.assertRaisesRegex(Incomplete, 'input changed'):
+            runner.read_run(directory)
+
+    def test_the_concrete_adapter_runs_all_stages_and_verified_delivery(self):
+        directory = self.create()
+        record = runner.read_run(directory)
+        adapter = runner.Ticket(record, self.config['tickets'][0])
+        forms = json.loads(self.fake.with_suffix('.forms.json').read_text())
+        state = adapter.state
+        (state / 'triage.md').write_text(forms['triage'].replace('ABC-12', 'TASK-1'))
+        (state / 'plan-check.json').write_text(json.dumps(dict(forms['plan'], ticket='TASK-1')))
+
+        def stage(name):
+            response = adapter.host.request(name)
+            self.assertNotEqual(response['status'], 'rejected', response)
+            adapter.host.thread.join(timeout=20)
+            self.assertFalse(adapter.host.thread.is_alive())
+            result = adapter.host.status()
+            self.assertIsNone(result['error'], result)
+            return result
+
+        stage('triage')
+        (adapter.workspace / 'main.py').write_text('value = 1\n')
+        fingerprint = adapter.diff_fingerprint()
+        (state / 'inventory.json').write_text(json.dumps(dict(forms['inventory'], ticket='TASK-1')))
+        (state / 'self-review.md').write_text(forms['operate'].replace('ABC-12', 'TASK-1').replace(forms['fingerprint'], fingerprint))
+        stage('operate')
+        (state / 'post-op.md').write_text(forms['gates'].replace('✅ Clear', 'pending host review'))
+        stage('post-op'); stage('peer-review')
+        self.assertEqual(stage('discharge')['status'], 'complete')
+        self.assertEqual((self.project / 'main.py').read_text(), 'value = 0\n')
+        self.assertEqual((adapter.delivered / 'main.py').read_text(), 'value = 1\n')
+
+    @unittest.skipUnless(os.environ.get('SYMPHONY_TEST_BINARY'), 'real Symphony binary not configured for this deterministic integration')
+    def test_installed_engine_recovers_a_host_crash_after_provider_action_without_new_sessions(self):
+        directory = self.create('crash-recovery')
+        script = '''import os,sys
+sys.path.insert(0,sys.argv[1]+'/control')
+import symphony_run as runner
+Original=runner.Controller
+def checkpoint(boundary):
+ if boundary=='local-delivery:applied': os._exit(23)
+def factory(*args,**kwargs):
+ kwargs['checkpoint']=checkpoint
+ return Original(*args,**kwargs)
+runner.Controller=factory
+runner.supervise(sys.argv[1])
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', script, str(directory)],
+            capture_output=True, text=True, timeout=100)
+        self.assertEqual(result.returncode, 23, result.stdout + result.stderr)
+        before = runner.run_report(directory)
+        sessions = len(before['usage']['requests'])
+        with sqlite3.connect(directory / 'tickets/TASK-1/journal.sqlite') as db:
+            original_deadline = db.execute('SELECT deadline FROM runs').fetchone()[0]
+            self.assertIsNone(db.execute('SELECT result FROM effects WHERE name=?', ('local-delivery',)).fetchone()[0])
+        result = subprocess.run([sys.executable, '-B', str(directory / 'control/symphony_run.py'), 'resume', str(directory)],
+            capture_output=True, text=True, timeout=100)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        after = runner.run_report(directory)
+        self.assertEqual(after['status'], 'complete')
+        self.assertEqual(len(after['usage']['requests']), sessions)
+        with sqlite3.connect(directory / 'tickets/TASK-1/journal.sqlite') as db:
+            self.assertEqual(db.execute('SELECT deadline FROM runs').fetchone()[0], original_deadline)
+            self.assertIsNotNone(db.execute('SELECT result FROM effects WHERE name=?', ('local-delivery',)).fetchone()[0])
+        self.assertIn('reconciling persisted host work', result.stdout)
+
+    @unittest.skipUnless(os.environ.get('SYMPHONY_TEST_BINARY'), 'real Symphony binary not configured for this deterministic integration')
+    def test_installed_command_uses_the_real_symphony_engine_without_a_model(self):
+        directory = self.create()
+        result = subprocess.run([sys.executable, '-B', str(directory / 'control/symphony_run.py'), 'resume', str(directory)],
+            capture_output=True, text=True, timeout=100)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr + '\n' + (directory / 'tickets/TASK-1/engine.log').read_text()[-2000:])
+        report = runner.run_report(directory)
+        self.assertEqual(report['status'], 'complete')
+        self.assertEqual(report['created_followups'], 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

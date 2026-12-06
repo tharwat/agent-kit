@@ -1,13 +1,14 @@
 {
   "$schema": "schemas/manifest.schema.json",
   "name": "agent-kit",
-  "version": "1.16.0",
+  "version": "1.17.0-rc.1",
   "description": "Claude Code + Codex working conventions, installable into any project. installer/agent_kit.py does every write; INSTALL.md tells the agent how to drive it.",
   "units": [
     "core/pack.json",
     "packs/expo-mobile/pack.json",
     "packs/hardening/pack.json",
     "packs/jira/pack.json",
+    "packs/local-tickets/pack.json",
     "packs/node-esm/pack.json",
     "packs/notify-telegram/pack.json",
     "packs/render/pack.json",

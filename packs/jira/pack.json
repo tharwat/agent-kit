@@ -1,12 +1,12 @@
 {
   "name": "jira",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Ticket ops (get, comment, close, label, search, create) mapped to the Atlassian remote MCP server",
   "kind": "ticket",
   "requires": [
     "core"
   ],
-  "conflicts": [],
+  "conflicts": ["local-tickets"],
   "detect": {
     "files": [],
     "package_deps": [],

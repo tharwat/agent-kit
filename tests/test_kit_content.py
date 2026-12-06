@@ -89,8 +89,13 @@ class KitLoads(unittest.TestCase):
         for u in kit.units:
             for s in kit.file_specs(u):
                 with self.subTest(dest=s.dest):
-                    self.assertNotIn(s.dest, seen, f"{s.dest}: {seen.get(s.dest)} and {u}/{s.src}")
-                seen[s.dest] = f"{u}/{s.src}"
+                    if s.dest in seen:
+                        previous = seen[s.dest]
+                        alternatives = (kit.units[u].get("kind") == kit.units[previous].get("kind") == "ticket" and
+                                        previous in kit.units[u].get("conflicts", []) and
+                                        u in kit.units[previous].get("conflicts", []))
+                        self.assertTrue(alternatives, f"{s.dest}: {previous} and {u}/{s.src}")
+                seen[s.dest] = u
 
     def test_core_file_map(self):
         kit = agent_kit.Kit(KIT)
