@@ -37,6 +37,10 @@ leaving the original working tree untouched. Uncommitted application edits are n
 are copied separately, so their requests need not be committed. A ticket key uses a prefix and number.
 All queued tickets must be independent: each starts from the same frozen integration revision.
 
+`integration_branch` comes from the legacy `MAIN_BRANCH` fact and selects feature integration only.
+`RELEASE_BRANCH` is a separate project-policy fact; configuring it grants no permission to access or release
+production. This runner's PR delivery does not promote changes to a different release branch or environment.
+
 `check` verifies configuration, executable versions, native filesystem/network canaries and (when configured)
 read-only GitHub repository access. It starts **zero model requests** and performs no hosted writes.
 `run` requires explicitly authorized positive time/session/turn limits. `ticket_seconds` defaults to 900;

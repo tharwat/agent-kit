@@ -18,7 +18,8 @@ FACTS = """# CLAUDE.md — Example
 | Fact | Value | Meaning |
 |---|---|---|
 | `PROJECT_NAME` | Example | Short name |
-| `MAIN_BRANCH` | {main} | The only long-lived branch |
+| `MAIN_BRANCH` | {main} | Integration branch |
+| `RELEASE_BRANCH` | {release} | Production release branch, or none |
 | `BRANCH_PREFIX` | feature/ | Feature branch prefix |
 """
 
@@ -38,6 +39,7 @@ def make_repo(parent, name, branch):
 
 class HookCase(unittest.TestCase):
     main_branch = "main"   # value written in the CLAUDE.md facts table
+    release_branch = "none"
     repo_branch = None     # branch the on-main repo is checked out on; defaults to main_branch
 
     @classmethod
@@ -47,7 +49,7 @@ class HookCase(unittest.TestCase):
         cls.project = os.path.join(root, "project")
         os.makedirs(cls.project)
         with open(os.path.join(cls.project, "CLAUDE.md"), "w", encoding="utf-8") as fh:
-            fh.write(FACTS.format(main=cls.main_branch))
+            fh.write(FACTS.format(main=cls.main_branch, release=cls.release_branch))
         cls.on_main = make_repo(cls.project, "on-main", cls.repo_branch or cls.main_branch)
         cls.on_feature = make_repo(cls.project, "on-feature", "feature/abc-1-nav")
 
@@ -270,6 +272,34 @@ class PlaceholderFactTests(HookCase):
 
     def test_default_commit_on_main_blocked(self):
         self.assertBlocked("git commit -m x", cwd=self.on_main)
+
+
+class SeparateReleaseBranchTests(HookCase):
+    main_branch = "integration"
+    release_branch = "stable"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.on_release = make_repo(cls.project, "on-release", cls.release_branch)
+
+    def test_commits_to_both_configured_targets_are_blocked(self):
+        self.assertBlocked('git commit -m "direct integration"', cwd=self.on_main)
+        self.assertBlocked('git commit -m "direct release"', cwd=self.on_release)
+
+    def test_explicit_and_implicit_release_pushes_are_blocked(self):
+        for command in ['git push origin stable', 'git push origin HEAD:refs/heads/stable',
+                        'git push', 'git push origin HEAD']:
+            with self.subTest(command=command):
+                self.assertBlocked(command, cwd=self.on_release)
+
+    def test_switching_to_release_in_a_compound_command_is_blocked(self):
+        self.assertBlocked('git switch stable && git commit -m "direct release"')
+
+    def test_feature_work_and_read_only_release_inspection_remain_allowed(self):
+        self.assertAllowed('git push origin feature/abc-1-nav')
+        self.assertAllowed('git diff origin/stable...HEAD')
+        self.assertAllowed('git checkout stable')
 
 
 if __name__ == "__main__":

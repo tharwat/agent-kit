@@ -28,8 +28,8 @@ session, and no rule lives only here. If this file and a rule disagree, the rule
   that refuses to overwrite local work replaces a hard reset for syncing a stale tree.
 - **Secrets.** Once committed or pasted into a ticket, a secret has to be rotated; naming the env var is enough for
   anyone who needs it.
-- **No direct commits to the main branch.** With one long-lived branch, the PR in `/discharge` is the only point where
-  review, verification and the owner's yes all meet.
+- **No direct commits to protected integration or release branches.** Reviewed, verified PRs and scoped owner
+  authorization preserve each branch's role; `/discharge` targets integration only.
 - **Additive API and schema.** Installed and cached clients can't be forced to update, so removing a field, URL or
   status breaks every consumer at once, with no error on their side, only missing data. Explaining that old clients
   will break is not compatibility. This is a fixed kit rule rather than an install answer, so every project gets the

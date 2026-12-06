@@ -15,8 +15,9 @@ Everything else is allowed (exit 0): paths such as `src/main.ts`,
 `gh pr create --base main`, `gh pr merge` without `--admin`, and commit
 messages that mention "main".
 
-The main branch is the `MAIN_BRANCH` row of the Project facts table in
-CLAUDE.md, defaulting to `main`. The hook reads git state locally, makes no
+The integration branch is the `MAIN_BRANCH` row of the Project facts table in
+CLAUDE.md, defaulting to `main`. A configured `RELEASE_BRANCH` is protected too;
+`none` leaves that role unconfigured. The hook reads git state locally, makes no
 network calls, writes nothing, and fails open (exit 0 with a one-line stderr
 note) on any internal error.
 """
@@ -50,6 +51,11 @@ def read_main_branch(cwd):
     return value if BRANCH_RE.match(value) else DEFAULT_MAIN
 
 
+def read_release_branch(cwd):
+    value = kit_facts.fact(kit_facts.read_facts(cwd), "RELEASE_BRANCH", "none")
+    return value if value.lower() != "none" and BRANCH_RE.match(value) else None
+
+
 def current_branch(directory):
     """Short name of the checked-out branch, or None (detached, not a repo, error)."""
     return kit_facts.current_branch(directory)
@@ -63,8 +69,9 @@ def normalize_ref(ref):
     return ref
 
 
-def check_push(args, directory, main, branch_of=None):
+def check_push(args, directory, main, branch_of=None, protected=()):
     branch_of = branch_of or current_branch
+    protected = {main, *protected}
     positionals = []
     everything = False
     i = 0
@@ -89,8 +96,8 @@ def check_push(args, directory, main, branch_of=None):
     refspecs = positionals[1:]
     if not refspecs:
         branch = branch_of(directory)
-        if branch == main:
-            raise Blocked("`git push` with no refspec while on `%s` pushes `%s`" % (main, main))
+        if branch in protected:
+            raise Blocked("`git push` with no refspec while on `%s` pushes `%s`" % (branch, branch))
         return
     for spec in refspecs:
         spec = spec.lstrip("+")
@@ -102,11 +109,11 @@ def check_push(args, directory, main, branch_of=None):
             src = dst = spec
         if dst == "HEAD":
             dst = branch_of(directory) or ""
-        if normalize_ref(dst) == main:
-            raise Blocked("`git push` targets `%s`" % main)
+        if normalize_ref(dst) in protected:
+            raise Blocked("`git push` targets `%s`" % normalize_ref(dst))
 
 
-def check_git(args, directory, main, branches=None):
+def check_git(args, directory, main, branches=None, protected=()):
     """`branches` maps a directory to the branch an earlier command in this same tool call switched it to."""
     branches = {} if branches is None else branches
 
@@ -118,10 +125,10 @@ def check_git(args, directory, main, branches=None):
     if sub == "commit":
         if "-h" in rest or "--help" in rest:
             return
-        if branch_of(directory) == main:
-            raise Blocked("`git commit` on `%s`" % main)
+        if branch_of(directory) in {main, *protected}:
+            raise Blocked("`git commit` on `%s`" % branch_of(directory))
     elif sub == "push":
-        check_push(rest, directory, main, branch_of)
+        check_push(rest, directory, main, branch_of, protected)
     elif sub in ("checkout", "switch"):
         target = kit_facts.switched_to(sub, rest, directory, main)
         if target is not None:
@@ -133,11 +140,12 @@ def check_gh(args):
         raise Blocked("`gh pr merge --admin` bypasses branch protection (gate G4)")
 
 
-def check_command(command, cwd, main):
+def check_command(command, cwd, main, release=None):
     branches = {}
+    protected = (release,) if release else ()
     for cmd in kit_shell.iter_commands(command, cwd):
         if cmd.prog == "git":
-            check_git(list(cmd.args), cmd.cwd, main, branches)
+            check_git(list(cmd.args), cmd.cwd, main, branches, protected)
         elif cmd.prog == "gh":
             check_gh(list(cmd.args))
 
@@ -157,7 +165,7 @@ def main():
             return 0
         cwd = event.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
         main_branch = read_main_branch(cwd)
-        check_command(command, cwd, main_branch)
+        check_command(command, cwd, main_branch, read_release_branch(cwd))
         return 0
     except Blocked as exc:
         sys.stderr.write(

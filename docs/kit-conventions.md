@@ -26,7 +26,8 @@ A test checks that every `<UPPER_SNAKE>` used anywhere is defined in `manifest.j
 | `TICKET_SYSTEM` | The installed ticket pack | `jira` or `local-tickets` |
 | `TICKET_PREFIX` | Ticket key prefix | `ABC` (keys look like `ABC-123`) |
 | `MCP_PREFIX` | Prefix on this project's MCP server names (§9) | `acme_` gives `acme_jira`; `none` for no prefix |
-| `MAIN_BRANCH` | The only long-lived branch | `main` |
+| `MAIN_BRANCH` | Feature-integration branch (legacy fact name) | `main` |
+| `RELEASE_BRANCH` | Production release branch; `none` until explicitly configured | `none` |
 | `BRANCH_PREFIX` | Feature branch prefix | `feature/` |
 | `HAS_CI` | `true` means `/discharge` waits for required checks before merging | `false` |
 | `TEST_COMMANDS` | One line per package: `<dir>: <command>`. Run exactly as written | `.: npm test` |
@@ -66,16 +67,20 @@ reference them by path.
 | `docs/agent/install-decisions.md` | The owner's install decisions, exceptions and word budget. **Written by the installer** from `answers.json` on every apply and upgrade; change the answers, not the file |
 | `docs/agent/secret-files.md` | Extra secret-file globs the secret guard hook blocks, one per bullet. Seeded with the kit defaults, which the hook always enforces |
 
-## 4. Branch model (owner, 2026-11-07)
+## 4. Branch roles
 
-- One long-lived branch, `<MAIN_BRANCH>`. Feature branches are named `<BRANCH_PREFIX><ticket-lowercase>-<slug>`.
+- One configured integration target, `<MAIN_BRANCH>`, with feature branches named `<BRANCH_PREFIX><ticket-lowercase>-<slug>`.
+  Preserve existing release branches and environments rather than inventing or removing them.
+- `<RELEASE_BRANCH>` records the production release role separately, including when it names the same branch.
+  `none` means no production target is configured. Neither fact grants access or delivery permission.
 - Review diffs are always merge-base diffs: `git diff origin/<MAIN_BRANCH>...HEAD`, three dots, after a fetch.
 - `/verify` runs on the feature branch, locally against real services, **before** merge. After merge, confirm the
   deploy and the logs.
 - `/discharge` opens a PR to `<MAIN_BRANCH>` and needs the owner's explicit yes before merging (gate G3). If
   `<HAS_CI>` is true, it waits for the required checks.
-- Never push, commit or force-push to `<MAIN_BRANCH>` directly.
-- There is no qa branch or QA environment. Never write one in.
+- Never push, commit or force-push directly to `<MAIN_BRANCH>` or a configured `<RELEASE_BRANCH>`.
+- Never infer production release from integration or remote-default metadata. Existing project restrictions and
+  scoped gates apply to every branch/environment. Do not invent a staging environment during installation.
 
 ## 5. Severity classes
 
@@ -100,7 +105,7 @@ Defined once in `CLAUDE.kit.md`. Elsewhere, cite them by label only.
 |---|---|
 | G1 | Production builds and releases |
 | G2 | Writes to production data, except rows the agent created with `<SYNTHETIC_MARKER>` |
-| G3 | Merging to `<MAIN_BRANCH>`. Reuse an explicit scoped authorization already supplied; otherwise ask before merging |
+| G3 | Merging to the configured integration or release branch. Reuse scoped authorization; otherwise ask |
 | G4 | Admin-override merges, or bypassing branch protection |
 | G5 | Destructive schema steps: DROP, final column removal, data deletion |
 | G6 | Making data readable by clients: policies, grants, public buckets |

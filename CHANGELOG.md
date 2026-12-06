@@ -6,6 +6,9 @@ installed version before an upgrade.
 
 ## 1.17.0-rc.1 — candidate, not released
 
+- Preserve existing integration and production-release roles. `MAIN_BRANCH` remains the integration fact;
+  `RELEASE_BRANCH` is explicit and defaults to `none`. Direct commit/push guards protect both configured targets.
+  Release commands select the production role instead of inferring it from integration or remote-default metadata.
 - Document contribution, vulnerability reporting, external-runtime provenance and backup-preserving recovery.
   Version recovery is exercised on an isolated project; application-quality release gates remain separate.
 - Replace the optional Symphony library's custom-adapter setup with built-in init/check/run/resume/answer/

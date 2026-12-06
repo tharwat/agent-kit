@@ -57,6 +57,13 @@ It only reads. It reports:
 - local-only files: `.mcp.json` and whether git ignores it, `settings.local.json` hooks, `.env*` names;
 - the MCP server each chosen pack needs (present, mapped, or added by the kit).
 
+Read the existing project branch and deployment policy before accepting branch facts. `MAIN_BRANCH` retains
+its legacy name but means feature integration; `RELEASE_BRANCH` records the production release role separately.
+Keep existing branches, environments and restrictions. Reuse explicit recorded policy without asking again;
+the remote default alone does not establish production intent. Use `none` when no release target is configured.
+Record the role decisions and their source in the install decisions. Integration does not authorize promotion
+or access to a protected production branch.
+
 **An earlier install attempt** (preflight lists one when an `agent-kit/install` worktree exists): ask the owner one
 question, before anything else.
 - **Continue it.** Pro: keeps its work. Con: it was built with that kit version and those answers.

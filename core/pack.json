@@ -23,8 +23,10 @@
       "required": true,
       "ask": "What prefix should this project's MCP server names get? Use the project's short name and an underscore (acme_ makes acme_jira, acme_supabase), so one project's agent never calls another project's Jira or database. Lowercase letters, digits and _ only; answer none for no prefix."
     },
-    {"name": "MAIN_BRANCH", "meaning": "The only long-lived branch", "example": "main", "default": "main", "required": true,
-     "ask": "What is the main branch called? The kit assumes it is the only long-lived branch."},
+    {"name": "MAIN_BRANCH", "meaning": "Configured feature-integration branch (legacy fact name)", "example": "main", "default": "main", "required": true,
+     "ask": "Which existing branch receives feature integration under this project's policy?"},
+    {"name": "RELEASE_BRANCH", "meaning": "Production release branch, or none until explicitly configured", "example": "none", "default": "none", "required": false,
+     "ask": "Which branch does the existing production-release policy name? Use none if production delivery is not configured; do not infer it from the default branch."},
     {"name": "BRANCH_PREFIX", "meaning": "Feature branch prefix", "example": "feature/", "default": "feature/", "required": false,
      "ask": "What prefix should feature branches use?"},
     {"name": "HAS_CI", "meaning": "true means /discharge waits for required checks before merging", "example": "false", "default": "false", "required": false,

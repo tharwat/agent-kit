@@ -207,7 +207,9 @@ The gate commands (`/security` through `/docs-update`) run inside `/post-op`, an
 
 Installed with the kit and binding on Claude and Codex alike:
 
-- **One long-lived branch (`main`)** plus feature branches. Nothing is committed or pushed to `main` directly;
+- **A configured integration target** (default `main`) plus feature branches, preserving existing release policy.
+  The legacy `MAIN_BRANCH` fact names integration; `RELEASE_BRANCH` records production separately, or `none`.
+  Neither fact grants production access. Nothing is committed or pushed to either protected target directly;
   `/discharge` merges through a PR. A project that wants more long-lived branches adapts the commands itself.
 - **Seven Owner-Kept Gates.** These need your explicit yes; an existing scoped authorization is reused:
   1. production builds and releases;
