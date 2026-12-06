@@ -6,6 +6,8 @@ installed version before an upgrade.
 
 ## 1.17.0-rc.1 — candidate, not released
 
+- Document contribution, vulnerability reporting, external-runtime provenance and backup-preserving recovery.
+  Version recovery is exercised on an isolated project; application-quality release gates remain separate.
 - Replace the optional Symphony library's custom-adapter setup with built-in init/check/run/resume/answer/
   status/report commands, protected source exports, native runtime checks and local or scoped GitHub PR delivery.
 - Add local-tickets as an alternative to Jira, a complete local example and model-free CI. Queued independent

@@ -306,6 +306,8 @@ changed in the kit, the install worktree, a PR) and compares each installed file
 
 **Removing the kit** is manual. The lock file lists every installed file, and any file the kit replaced is still
 there as `<file>.pre-agent-kit`.
+See [recovery and removal](RECOVERY.md) for preserving current project rules, returning to an earlier version,
+and reconciling shared settings.
 
 ## Installing without an agent
 
@@ -349,6 +351,9 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests
 This runs the schema checks and the content checks: no project facts, no destructive instructions, every
 placeholder defined, the word budget. It also runs the installer scenarios and every unit's own test suite (Python
 and Node).
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for changes and validation, [SECURITY.md](SECURITY.md) for vulnerability
+reports, and [THIRD_PARTY.md](THIRD_PARTY.md) for runtime and optional-skill provenance.
 
 ## License
 
