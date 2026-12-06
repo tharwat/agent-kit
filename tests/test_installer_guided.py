@@ -1,6 +1,7 @@
 # Copyright 2026 Tharwat Abdul-Malik. Part of agent-kit (MIT License).
 """The guided install: preflight, draft, review and --worktree, on a real git checkout with an origin and a lane."""
 import json
+import errno
 import os
 import shutil
 import subprocess
@@ -234,7 +235,8 @@ class Guided(TempDirs, unittest.TestCase):
     def test_completion_proof_preserves_literal_whitespace_and_magic_paths(self):
         first = self._commit_install()
         git(first, 'push', '-q', 'origin', 'HEAD:main')
-        for name in (' hand-work.md', '\thand-work.md', '\nhand-work.md', ':(glob)hand-work*'):
+        for name in (' hand-work.md', '\thand-work.md', '\nhand-work.md', '\rhand-work.md',
+                     '\r\nhand-work.md', ':(glob)hand-work*'):
             _path, draft = self.draft()
             wt = draft['notes']['install_worktree']
             write(os.path.join(wt, name), 'unmerged literal path\n')
@@ -246,6 +248,24 @@ class Guided(TempDirs, unittest.TestCase):
                 self.assertEqual(again['notes']['install_worktree'], wt)
                 self.assertEqual(read(os.path.join(wt, name)), 'unmerged literal path\n')
             git(wt, 'push', '-q', 'origin', 'HEAD:main')
+
+    def test_completion_proof_preserves_undecodable_filename_bytes(self):
+        first = self._commit_install()
+        git(first, 'push', '-q', 'origin', 'HEAD:main')
+        _path, draft = self.draft()
+        wt = draft['notes']['install_worktree']
+        name = os.fsdecode(b'\xffhand-work.md')
+        try:
+            write(os.path.join(wt, name), 'unmerged filename bytes\n')
+        except OSError as exc:
+            if exc.errno in (errno.EPERM, errno.EINVAL, errno.EILSEQ):
+                self.skipTest('host cannot create an undecodable filename; CR/CRLF cases remain unconditional')
+            raise
+        git(wt, '--literal-pathspecs', 'add', '--', name)
+        git(wt, 'commit', '-q', '-m', 'ABC-68: filename bytes')
+        tip = git(wt, 'rev-parse', 'HEAD')
+        self.assertFalse(agent_kit.earlier_attempt(self.top, 'main')['finished'])
+        self.assertEqual(git(wt, 'rev-parse', 'HEAD'), tip)
 
     def _completed_install_after_lock_advance(self, squash):
         if not squash:

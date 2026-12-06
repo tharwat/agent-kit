@@ -2298,10 +2298,10 @@ def install_third_party(kit, target, name, src_dir, replace=False):
 # ---------------------------------------------------------------------------
 # Scan (read-only)
 # ---------------------------------------------------------------------------
-def git_out(target, *args):
+def git_out(target, *args, raw=False):
     try:
-        p = subprocess.run(["git", "-C", target] + list(args), capture_output=True, text=True, timeout=10)
-        return p.stdout.strip() if p.returncode == 0 else None
+        p = subprocess.run(["git", "-C", target] + list(args), capture_output=True, text=not raw, timeout=10)
+        return (p.stdout if raw else p.stdout.strip()) if p.returncode == 0 else None
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -3442,14 +3442,14 @@ def install_landed(top, main_branch, changed):
     start = start or git_out(top, "merge-base", main, INSTALL_BRANCH)
     if not start or start == tip:
         return False
-    names = git_out(top, 'diff', '--name-status', '--no-renames', '-z', start, tip)
-    # A status prefix keeps git_out's outer whitespace trim away from literal filenames.
-    paths = (names or '').split('\0')[1::2]
+    names = git_out(top, 'diff', '--name-status', '--no-renames', '-z', start, tip, raw=True)
+    # Binary NUL records avoid whitespace trimming, newline conversion and filename decoding.
+    paths = (names or b'').split(b'\0')[1::2]
     if not paths:
         return False
     # Tree metadata includes exact blob identities, modes and deletions, without reading file contents.
     def tree(revision):
-        return git_out(top, '--literal-pathspecs', 'ls-tree', '-r', '-z', '--full-tree', revision, '--', *paths)
+        return git_out(top, '--literal-pathspecs', 'ls-tree', '-r', '-z', '--full-tree', revision, '--', *paths, raw=True)
     expected = tree(tip)
     if expected is None:
         return False
