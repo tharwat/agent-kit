@@ -11,7 +11,7 @@ import unittest
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'core/scripts'))
 from workflow_controller import Check, Controller, Incomplete
-from workflow_workspace import fingerprint, git, local_delivery, secret_path, snapshot
+from workflow_workspace import fingerprint, git, local_delivery, secret_path, snapshot, omitted
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -44,6 +44,9 @@ class WorkspaceTests(unittest.TestCase):
                        '.claude/settings.json.pre-agent-kit.3', '.mcp.json.bak.old'):
             self.assertTrue(secret_path(backup), backup)
         self.assertTrue(secret_path('config/private.json', ['config/private.json']))
+        self.assertTrue(secret_path('apps/api/.docker/config.json.pre-agent-kit.2'))
+        self.assertTrue(secret_path('apps/api/.claude/settings.local.json.pre-agent-kit.3'))
+        self.assertTrue(omitted('apps/api/.claude/state/other-ticket.md'))
         (self.source / 'shortcut').symlink_to('main.py')
         git(self.source, 'add', '.')
         git(self.source, 'commit', '-qm', 'fixture link')
@@ -64,6 +67,9 @@ class WorkspaceTests(unittest.TestCase):
         candidate, delivered = self.root / 'candidate', self.root / 'delivered'
         snapshot(self.source, 'HEAD', candidate)
         (candidate / 'main.py').write_text('print("implemented")\n')
+        for name in ('node_modules/generated.js', 'venv/generated.py', '.agents/generated.md'):
+            path = candidate / name; path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('excluded scratch\n')
         expected = fingerprint(candidate)
         controller = Controller(self.root / 'host/journal.sqlite', fingerprint,
             [Check('syntax', (sys.executable, '-B', '-c', 'import ast,pathlib;ast.parse(pathlib.Path("main.py").read_text())'))],
@@ -77,7 +83,34 @@ class WorkspaceTests(unittest.TestCase):
         controller.deliver('ticket', [effect], delivered)
         self.assertEqual(git(delivered, 'rev-parse', 'HEAD'), revision)
         self.assertEqual(fingerprint(delivered), expected)
+        self.assertFalse((delivered / 'node_modules').exists())
+        self.assertFalse((delivered / 'venv').exists())
+        self.assertFalse((delivered / '.agents').exists())
         self.assertEqual((self.source / 'main.py').read_text(), 'print("baseline")\n')
+
+    def test_ignored_but_tracked_application_source_survives_snapshot_and_delivery(self):
+        (self.source / '.gitignore').write_text('generated.py\n')
+        (self.source / 'generated.py').write_text('value=1\n')
+        git(self.source, 'add', '.gitignore'); git(self.source, 'add', '-f', 'generated.py')
+        git(self.source, 'commit', '-qm', 'tracked ignored fixture')
+        candidate = self.root / 'candidate'
+        snapshot(self.source, 'HEAD', candidate)
+        self.assertIn('generated.py', git(candidate, 'ls-files').decode().splitlines())
+        expected = fingerprint(candidate)
+        effect = local_delivery(candidate, self.root / 'delivered', self.root / 'provider.git', expected, fingerprint, time.time()+30)
+        effect.apply('fixture', time.time()+30)
+        self.assertEqual((self.root / 'delivered/generated.py').read_text(), 'value=1\n')
+
+    def test_partial_delivery_clone_is_preserved_and_reconstructed(self):
+        candidate = self.root / 'candidate'; snapshot(self.source, 'HEAD', candidate)
+        delivered = self.root / 'delivered'; delivered.mkdir()
+        (delivered / 'partial.txt').write_text('preserve interrupted clone')
+        effect = local_delivery(candidate, delivered, self.root / 'provider.git', fingerprint(candidate), fingerprint, time.time()+30)
+        effect.apply('fixture', time.time()+30)
+        self.assertIsNotNone(effect.inspect('fixture', time.time()+30))
+        preserved = list(self.root.glob('delivered.preserved-*'))
+        self.assertEqual(len(preserved), 1)
+        self.assertEqual((preserved[0] / 'partial.txt').read_text(), 'preserve interrupted clone')
 
 
 if __name__ == '__main__':

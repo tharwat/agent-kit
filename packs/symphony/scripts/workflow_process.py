@@ -11,11 +11,18 @@ import time
 
 
 def stop_group(process):
-    if process.poll() is not None:
-        return
     try:
         os.killpg(process.pid, signal.SIGTERM)
         process.wait(timeout=2)
+        # The leader can exit before background children. Reaping the leader is insufficient.
+        until = time.monotonic() + 2
+        while time.monotonic() < until:
+            try:
+                os.killpg(process.pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.02)
+        os.killpg(process.pid, signal.SIGKILL)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(process.pid, signal.SIGKILL)

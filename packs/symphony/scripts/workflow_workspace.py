@@ -86,14 +86,30 @@ def secret_path(name, extra=()):
         if original == variants[-1]:
             break
         variants.append(original)
-    return any(fnmatch.fnmatch(value if '/' in pattern else PurePosixPath(value).name, pattern)
-               for value in variants for pattern in (*SECRET_GLOBS, *extra))
+    return any(fnmatch.fnmatch(candidate, pattern)
+               for value in variants for pattern in (*SECRET_GLOBS, *extra)
+               for candidate in ([PurePosixPath(value).name] if '/' not in pattern else
+                                 ['/'.join(PurePosixPath(value).parts[index:])
+                                  for index in range(len(PurePosixPath(value).parts))]))
 
 
 def omitted(name):
     parts = PurePosixPath(name).parts
-    return (any(part in OMIT_PARTS for part in parts) or name.startswith(('.claude/state/', '.claude/handoffs/'))
-            or name == '.claude/symphony.json')
+    return (any(part in OMIT_PARTS for part in parts) or
+            any(parts[index:index + 2] in (('.claude', 'state'), ('.claude', 'handoffs'), ('.claude', 'symphony.json'))
+                for index in range(len(parts) - 1)))
+
+
+def exclude_scratch(root):
+    """Keep the delivery index aligned with source exclusions, regardless of project ignore rules."""
+    target = Path(root) / '.git/info/exclude'
+    existing = target.read_text() if target.is_file() else ''
+    lines = sorted(OMIT_PARTS - {'.git'})
+    lines += ['**/.claude/state', '**/.claude/handoffs', '**/.claude/symphony.json']
+    missing = [line for line in lines if line not in existing.splitlines()]
+    if missing:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(existing + '\n' + '\n'.join(missing) + '\n')
 
 
 def source_tree(root, revision):
@@ -139,7 +155,9 @@ def snapshot(source, revision, destination, *, extra_globs=(), deadline=None):
         target.chmod(0o755 if mode == '100755' else 0o644)
         offset = start + size + 1
     git(destination, 'init', '-q', '-b', 'main', deadline=deadline)
-    git(destination, 'add', '.', deadline=deadline)
+    exclude_scratch(destination)
+    git(destination, '--literal-pathspecs', 'add', '--force', '--pathspec-from-file=-', '--pathspec-file-nul',
+        input=b'\0'.join(entry[0].encode('utf-8', 'surrogateescape') for entry in selected) + b'\0', deadline=deadline)
     git(destination, 'commit', '-qm', 'Prepared secret-free workflow baseline', deadline=deadline)
     return git(destination, 'rev-parse', 'HEAD', deadline=deadline).decode().strip()
 
@@ -203,6 +221,10 @@ def local_delivery(candidate, delivered, remote, expected, fingerprint_source, d
         return {'key': key, 'revision': revision, 'fingerprint': expected}
 
     def apply(key, budget):
+        exclude_scratch(candidate)
+        indexed = git(candidate, 'ls-files', '-z', deadline=budget).split(b'\0')
+        if any(omitted(name.decode('utf-8', 'surrogateescape')) for name in indexed if name):
+            raise Incomplete('excluded scratch is already in the candidate index; preserve it before a fresh delivery plan')
         if fingerprint_source(candidate) != expected:
             raise Incomplete('candidate changed before local delivery')
         if not remote.exists():
@@ -215,12 +237,14 @@ def local_delivery(candidate, delivered, remote, expected, fingerprint_source, d
         if not delivered.exists():
             git(remote.parent, 'clone', '-q', '--no-hardlinks', str(candidate), str(delivered), deadline=budget)
         else:
-            head = git(delivered, 'rev-parse', 'HEAD', deadline=budget).decode().strip()
+            head = git(delivered, 'rev-parse', '--verify', 'HEAD', deadline=budget, check=False).decode().strip()
             if head != revision:
                 # Preserve an interrupted partial checkout and reconstruct, never discard work.
                 preserved = delivered.with_name(delivered.name + '.preserved-' + digest([head, key])[:12])
-                if preserved.exists():
-                    raise Incomplete('preserved checkout already exists; delivery needs reconciliation')
+                number = 1
+                while preserved.exists():
+                    preserved = delivered.with_name(delivered.name + '.preserved-' + digest([head, key])[:12] + '.' + str(number))
+                    number += 1
                 delivered.rename(preserved)
                 git(remote.parent, 'clone', '-q', '--no-hardlinks', str(candidate), str(delivered), deadline=budget)
         if fingerprint_source(delivered) != expected:

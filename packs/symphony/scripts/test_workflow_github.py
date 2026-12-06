@@ -1,23 +1,26 @@
 # Copyright 2026 Tharwat Abdul-Malik. Part of agent-kit (MIT License).
 """GitHub effects use a persistent in-memory API fixture; no hosted service is contacted."""
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import time
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'core/scripts'))
 from workflow_controller import Incomplete
-from workflow_github import Missing, github_effects, policy
-from workflow_workspace import fingerprint, git, snapshot
+from workflow_github import Missing, GitHub, github_effects, policy
+from workflow_workspace import fingerprint, git, snapshot, host_environment
 
 
 class Provider:
     def __init__(self, base):
         self.base, self.branch, self.pull = base, None, None
         self.creations = {'branch': 0, 'pull': 0}
+        self.tree_changes = []
 
     def call(self, method, path, data=None):
         if '/git/ref/heads/' in path:
@@ -31,6 +34,7 @@ class Provider:
         if method == 'POST' and path.endswith('/git/blobs'):
             return {'sha': 'fixture-blob'}
         if method == 'POST' and path.endswith('/git/trees'):
+            self.tree_changes = data['tree']
             return {'sha': 'prepared-tree'}
         if method == 'POST' and path.endswith('/git/commits'):
             return {'sha': 'prepared-commit'}
@@ -86,10 +90,40 @@ class GitHubTests(unittest.TestCase):
         branch, pull = self.effects
         branch.apply('branch', time.time() + 30); pull.apply('pull', time.time() + 30)
         self.provider.pull['state'] = 'closed'
-        self.assertFalse(pull.accepts(pull.inspect('pull', time.time() + 30), pull.request))
+        with self.assertRaisesRegex(Incomplete, 'closed without merging'):
+            pull.inspect('pull', time.time() + 30)
         self.provider.branch = 'unreviewed-commit'
         with self.assertRaises(Incomplete):
             branch.inspect('branch', time.time() + 30)
+
+    def test_a_rename_deletes_the_original_path_in_the_hosted_tree(self):
+        (self.ticket.workspace / 'app.py').rename(self.ticket.workspace / 'renamed.py')
+        git(self.ticket.workspace, 'add', '--all')
+        effects = github_effects(self.ticket, fingerprint(self.ticket.workspace), time.time()+30, self.provider)
+        effects[1].apply('renamed', time.time()+30)
+        changes = {entry['path']: entry for entry in self.provider.tree_changes}
+        self.assertIsNone(changes['app.py']['sha'])
+        self.assertEqual(changes['renamed.py']['sha'], 'fixture-blob')
+
+    def test_an_owner_merge_preserves_the_immutable_pr_receipt(self):
+        branch, pull = self.effects
+        branch.apply('branch', time.time()+30); pull.apply('pull', time.time()+30)
+        original = pull.inspect('pull', time.time()+30)
+        self.provider.pull.update(state='closed', merged=True)
+        observed = pull.inspect('pull', time.time()+30)
+        self.assertEqual(observed, original)
+        self.assertTrue(pull.accepts(observed, pull.request))
+
+    def test_environment_auth_is_forwarded_only_to_the_host_github_client(self):
+        response = SimpleNamespace(returncode=0, stdout=b'{}', stderr=b'')
+        with patch.dict(os.environ, {'GH_TOKEN': 'fixture-host-auth', 'GITHUB_TOKEN': 'fixture-host-secondary'}), \
+                patch('workflow_github.shutil.which', return_value='/fixture/gh'), \
+                patch('workflow_github.execute', return_value=response) as execute:
+            GitHub(self.root, time.time()+30).call('GET', '/repos/example/project')
+            environment = execute.call_args.kwargs['environment']
+            self.assertEqual(environment['GH_TOKEN'], 'fixture-host-auth')
+            self.assertEqual(environment['GITHUB_TOKEN'], 'fixture-host-secondary')
+            self.assertNotIn('GH_TOKEN', host_environment())
 
     def test_hosted_writes_need_scoped_authorization_and_merge_is_not_enabled(self):
         config = self.ticket.config

@@ -30,7 +30,7 @@ from workflow_symphony import SymphonyHost
 from workflow_process import GuardedProcess
 from workflow_preflight import native_probe
 from workflow_workspace import (execute, fingerprint, git, host_environment, local_delivery,
-                                safe_name, secret_path, snapshot, stop)
+                                safe_name, secret_path, snapshot, stop, exclude_scratch, omitted)
 
 
 CONFIG_NAME = '.claude/symphony.json'
@@ -190,6 +190,9 @@ def runtime_settings(project, config):
         if any(entry['destination'] == item['destination'] for entry in dependencies):
             raise Incomplete('dependency destinations must be unique')
         denied = []
+        for check in config['checks']:
+            if check.get('input_file') and (project / check['input_file']).resolve().is_relative_to(source):
+                raise Incomplete('protected check input conflicts with a dependency read grant')
         for directory, folders, files in os.walk(source, followlinks=False):
             for name in folders + files:
                 path = Path(directory) / name
@@ -197,7 +200,8 @@ def runtime_settings(project, config):
                     resolved = path.resolve()
                     if not resolved.is_relative_to(source) and not any(resolved.is_relative_to(Path(root)) for root in accepted):
                         raise Incomplete('dependency symlink leaves its dedicated directory')
-                if secret_path(path.relative_to(source).as_posix(), config.get('extra_secret_globs', [])):
+                if secret_path(path.relative_to(project).as_posix(),
+                               config.get('extra_secret_globs', []) + config.get('snapshot_exclude', [])):
                     denied.append(str(path))
                     denied.append(str(path.resolve()))
         dependencies.append({'source': str(source), 'destination': item['destination'], 'denied': denied})
@@ -454,7 +458,7 @@ class Ticket:
             baseline = git(self.workspace, 'rev-parse', 'HEAD').decode().strip()
             git(self.workspace, 'update-ref', 'refs/remotes/origin/' + self.config['integration_branch'], baseline)
             git(self.workspace, 'checkout', '-qb', 'feature/' + ticket['id'].lower() + '-unattended')
-            (self.workspace / '.git/info/exclude').write_text('.claude/state/\n.claude/handoffs/\n')
+            exclude_scratch(self.workspace)
             write_json(self.root / 'baseline.json', {'snapshot': baseline, 'source': run['source_revision']})
         self.state = self.workspace / '.claude/state' / ticket['id']
         self.state.mkdir(parents=True, exist_ok=True)
@@ -559,9 +563,10 @@ class Ticket:
 
     def diff_fingerprint(self):
         self.source_fingerprint(self.workspace)
+        exclude_scratch(self.workspace)
         names = git(self.workspace, 'ls-files', '--others', '--exclude-standard', '-z').split(b'\0')
         for name in names:
-            if name:
+            if name and not omitted(name.decode('utf-8', 'surrogateescape')):
                 git(self.workspace, 'add', '-N', '--', name.decode('utf-8', 'surrogateescape'))
         response = execute(['node', str(self.control / 'kit-tools.mjs'), 'fingerprint', '--base',
                             'origin/' + self.config['integration_branch']], self.workspace, self.run['deadline'], check=False)

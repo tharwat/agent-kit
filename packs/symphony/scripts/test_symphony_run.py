@@ -122,6 +122,27 @@ class RunTests(unittest.TestCase):
         self.assertEqual(report['tickets'][0]['status'], 'incomplete')
         self.assertIn('controller stopped', report['tickets'][0]['error'])
 
+    def test_project_relative_secret_globs_deny_files_inside_dependency_grants(self):
+        dependency = self.project / 'node_modules/company'
+        dependency.mkdir(parents=True)
+        target = dependency / 'token.json'; target.write_text('{}\n')
+        self.config['dependency_roots'] = [{'source': 'node_modules', 'destination': 'node_modules'}]
+        self.config['extra_secret_globs'] = ['node_modules/company/token.json']
+        with patch('symphony_run.symphony_identity', return_value='fixture-engine'), \
+                patch('symphony_run.configuration_metadata', return_value={'servers': []}):
+            settings = runner.runtime_settings(self.project, self.config)
+        self.assertIn(str(target), settings['dependencies'][0]['denied'])
+
+    def test_protected_evaluator_cannot_be_exposed_by_a_dependency_read_grant(self):
+        dependency = self.project / 'node_modules'; dependency.mkdir()
+        (dependency / 'acceptance.py').write_text('assert True\n')
+        self.config['dependency_roots'] = [{'source': 'node_modules', 'destination': 'node_modules'}]
+        self.config['checks'][0]['input_file'] = 'node_modules/acceptance.py'
+        with patch('symphony_run.symphony_identity', return_value='fixture-engine'), \
+                patch('symphony_run.configuration_metadata', return_value={'servers': []}):
+            with self.assertRaisesRegex(Incomplete, 'protected check input conflicts'):
+                runner.runtime_settings(self.project, self.config)
+
     def test_incomplete_export_is_preserved_before_a_new_snapshot(self):
         directory = self.create()
         partial = directory / 'workspaces/TASK-1'

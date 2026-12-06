@@ -3,6 +3,7 @@
 import base64
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -10,7 +11,7 @@ import time
 from urllib.parse import quote, urlencode
 
 from workflow_controller import Effect, Incomplete, digest
-from workflow_workspace import execute, git, local_delivery, omitted, secret_path
+from workflow_workspace import execute, git, local_delivery, omitted, secret_path, host_environment
 
 
 class Missing(Incomplete):
@@ -29,7 +30,9 @@ class GitHub:
                 '-H', 'X-GitHub-Api-Version: 2026-03-10', path]
         if data is not None:
             args += ['--input', '-']
-        response = execute(args, self.directory, self.deadline,
+        environment = host_environment()
+        environment.update({name: os.environ[name] for name in ('GH_TOKEN', 'GITHUB_TOKEN') if name in os.environ})
+        response = execute(args, self.directory, self.deadline, environment=environment,
                            input=json.dumps(data).encode() if data is not None else None, check=False)
         if response.returncode:
             if re.search(rb'HTTP\s+404', response.stderr):
@@ -103,7 +106,7 @@ def github_effects(ticket, expected, deadline, client=None):
             actual_base = ticket.run['source_revision']
             original = api.call('GET', prefix + '/git/commits/' + actual_base)
             changes = []
-            names = git(ticket.workspace, 'diff', '--name-only', '-z', baseline, deadline=budget).split(b'\0')
+            names = git(ticket.workspace, 'diff', '--no-renames', '--name-only', '-z', baseline, deadline=budget).split(b'\0')
             for raw in names:
                 if not raw:
                     continue
@@ -153,8 +156,10 @@ def github_effects(ticket, expected, deadline, client=None):
             return None
         if not value or pull['head']['sha'] != value['commit'] or pull['base']['ref'] != base:
             raise Incomplete('pull request does not match the reviewed source and integration target')
+        if pull['state'] != 'open' and not pull.get('merged'):
+            raise Incomplete('recorded pull request was closed without merging')
         return {'number': pull['number'], 'url': pull['html_url'], 'commit': value['commit'],
-                'fingerprint': expected, 'state': pull['state'], 'merged': bool(pull.get('merged'))}
+                'fingerprint': expected}
 
     def apply_pull(key, budget):
         if find_pull() is not None:
@@ -169,6 +174,5 @@ def github_effects(ticket, expected, deadline, client=None):
     effects = [local, Effect('github-branch', identity, inspect_branch, apply_branch,
                             lambda value, request: value['fingerprint'] == expected, retry_safe=True),
                Effect('github-pr', identity, inspect_pull, apply_pull,
-                      lambda value, request: value['fingerprint'] == expected and
-                      (value['state'] == 'open' or value['merged']), retry_safe=True)]
+                      lambda value, request: value['fingerprint'] == expected, retry_safe=True)]
     return effects
