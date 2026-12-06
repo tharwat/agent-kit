@@ -3423,23 +3423,38 @@ def link_env_files(top, wt):
 
 def install_landed(top, main_branch, changed):
     """True when the install branch already reached origin/<main_branch> and its worktree holds nothing uncommitted:
-    the branch was committed to and every commit is on main (a merge), or its committed lock is the one on main (a
-    squash merge). The saved starting revision distinguishes an untouched new attempt even when it inherits a lock.
-    Legacy attempts use their reflog or matching committed locks, so lost reflogs cannot strand completed installs."""
+    ancestry proves a merge; an exact tree comparison of every changed path proves a squash. Historical integration
+    trees retain that evidence after later lock updates. A saved start distinguishes an untouched new attempt."""
     main = f"origin/{main_branch}"
     if changed or not main_branch or git_out(top, "rev-parse", "--verify", "--quiet", main) is None:
         return False
     on_branch = git_out(top, "rev-parse", "--verify", "--quiet", f"{INSTALL_BRANCH}:{LOCK_PATH}")
-    same_lock = on_branch is not None and on_branch == git_out(
-        top, "rev-parse", "--verify", "--quiet", f"{main}:{LOCK_PATH}")
+    start = git_out(top, "config", "--get", f"branch.{INSTALL_BRANCH}.agentKitStart")
+    tip = git_out(top, "rev-parse", INSTALL_BRANCH)
     own = git_out(top, "rev-list", "--count", f"{main}..{INSTALL_BRANCH}")
     if own == "0":
-        start = git_out(top, "config", "--get", f"branch.{INSTALL_BRANCH}.agentKitStart")
         if start:
-            return start != git_out(top, "rev-parse", INSTALL_BRANCH)
+            return start != tip
         moves = (git_out(top, "reflog", "show", "--format=%H", INSTALL_BRANCH) or "").splitlines()
-        return len(moves) > 1 or same_lock
-    return same_lock
+        return len(moves) > 1 or on_branch is not None
+    if on_branch is None:
+        return False
+    start = start or git_out(top, "merge-base", main, INSTALL_BRANCH)
+    if not start or start == tip:
+        return False
+    names = git_out(top, 'diff', '--name-only', '--no-renames', '-z', start, tip)
+    paths = [name for name in (names or '').split('\0') if name]
+    if not paths:
+        return False
+    # Tree metadata includes exact blob identities, modes and deletions, without reading file contents.
+    def tree(revision):
+        return git_out(top, '--literal-pathspecs', 'ls-tree', '-r', '-z', '--full-tree', revision, '--', *paths)
+    expected = tree(tip)
+    if expected is None:
+        return False
+    history = git_out(top, '--literal-pathspecs', 'log', '--format=%H', '--no-notes', '--no-decorate',
+                      '--no-show-signature', '--first-parent', f'{start}..{main}', '--', *paths)
+    return any(tree(revision) == expected for revision in [main, *(history or '').splitlines()])
 
 
 def earlier_attempt(top, main_branch=None):

@@ -216,6 +216,57 @@ class Guided(TempDirs, unittest.TestCase):
         _path, repeated = self.draft()
         self.assertEqual(repeated['notes']['install_worktree'], new)
 
+    def test_inherited_lock_does_not_complete_unmerged_hand_work(self):
+        first = self._commit_install()
+        git(first, 'push', '-q', 'origin', 'HEAD:main')
+        _path, draft = self.draft()
+        wt = draft['notes']['install_worktree']
+        write(os.path.join(wt, 'hand-work.md'), 'unfinished customization\n')
+        git(wt, 'add', 'hand-work.md')
+        git(wt, 'commit', '-q', '-m', 'ABC-64: preserve hand work')
+        tip = git(wt, 'rev-parse', 'HEAD')
+        self.assertFalse(agent_kit.earlier_attempt(self.top, 'main')['finished'])
+        _path, again = self.draft()
+        self.assertEqual(again['notes']['install_worktree'], wt)
+        self.assertEqual(git(wt, 'rev-parse', 'HEAD'), tip)
+        self.assertEqual(read(os.path.join(wt, 'hand-work.md')), 'unfinished customization\n')
+
+    def _completed_install_after_lock_advance(self, squash):
+        if not squash:
+            git(self.top, 'config', 'core.logAllRefUpdates', 'false')
+        wt = self._commit_install()
+        old = git(wt, 'rev-parse', 'HEAD')
+        git(wt, 'push', '-q', 'origin', agent_kit.INSTALL_BRANCH)
+        if not squash:
+            git(self.top, 'config', '--unset', 'branch.agent-kit/install.agentKitStart')
+        other = os.path.join(self.tmp(), 'lock-writer')
+        subprocess.run(['git'] + GIT_ID + ['clone', '-q', self.origin, other], check=True, capture_output=True)
+        if squash:
+            git(other, 'merge', '--squash', 'origin/' + agent_kit.INSTALL_BRANCH)
+            git(other, 'commit', '-q', '-m', 'ABC-65: squash install')
+        else:
+            git(other, 'merge', '--no-ff', '-m', 'ABC-65: merge install', 'origin/' + agent_kit.INSTALL_BRANCH)
+        git(other, 'push', '-q', 'origin', 'main')
+        git(self.top, 'fetch', '-q', 'origin')
+        self.assertTrue(agent_kit.install_landed(self.top, 'main', 0))
+        lock_path = os.path.join(other, agent_kit.LOCK_PATH)
+        lock = json.loads(read(lock_path)); lock['kit']['version'] = '1.17.0-rc.2'
+        write(lock_path, json.dumps(lock))
+        git(other, 'add', agent_kit.LOCK_PATH)
+        git(other, 'commit', '-q', '-m', 'ABC-66: advance installed lock')
+        git(other, 'push', '-q', 'origin', 'main')
+        git(self.top, 'fetch', '-q', 'origin')
+        self.assertTrue(agent_kit.install_landed(self.top, 'main', 0))
+        _path, draft = self.draft()
+        self.assertEqual(git(draft['notes']['install_worktree'], 'rev-parse', 'HEAD'), git(other, 'rev-parse', 'HEAD'))
+        self.assertIn(old, git(self.top, 'for-each-ref', '--format=%(objectname)', 'refs/heads/agent-kit/install-*'))
+
+    def test_squashed_install_stays_complete_after_another_lock_update(self):
+        self._completed_install_after_lock_advance(squash=True)
+
+    def test_legacy_merged_install_stays_complete_after_another_lock_update(self):
+        self._completed_install_after_lock_advance(squash=False)
+
     def test_draft_and_preflight_write_nothing_in_the_project(self):
         before, lane = snapshot(self.top), snapshot(self.lane)
         path, d = self.draft()
