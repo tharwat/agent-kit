@@ -6,6 +6,8 @@ installed version before an upgrade.
 
 ## 1.17.0-rc.1 — candidate, not released
 
+- Push protection follows only the selected remote. A same-named fetch group cannot redirect protection or
+  block a safe push because another group member has a protected mapping or mirror setting.
 - Worktree test fixtures disable automatic Git maintenance in their isolated configuration so background
   housekeeping cannot race with full-filesystem read-only checks. Installed project configuration is unchanged.
 - Install completion requires ancestry or exact changed-path tree evidence in integration history. An inherited

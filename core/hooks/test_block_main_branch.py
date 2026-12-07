@@ -350,9 +350,19 @@ class SeparateReleaseBranchTests(HookCase):
         git(repo, 'config', 'remotes.publish', 'other')
         native = subprocess.run(['git', '-C', repo, 'push', '--dry-run', '--porcelain', 'publish'],
                                 capture_output=True, text=True, check=True).stdout
-        # Older Git selects publish; versions supporting push groups may select other.
-        self.assertTrue('refs/heads/stable' in native or 'refs/heads/feature/abc-5-work' in native)
+        self.assertIn('refs/heads/stable', native)
+        self.assertNotIn('refs/heads/feature/abc-5-work', native)
         self.assertBlocked('git push publish', cwd=repo)
+        git(repo, 'config', 'remote.publish.push', 'HEAD:refs/heads/feature/safe')
+        git(repo, 'config', 'remote.other.push', 'HEAD:stable')
+        for mirror in ('false', 'true'):
+            with self.subTest(unrelated_mirror=mirror):
+                git(repo, 'config', 'remote.other.mirror', mirror)
+                native = subprocess.run(['git', '-C', repo, 'push', '--dry-run', '--porcelain', 'publish'],
+                                        capture_output=True, text=True, check=True).stdout
+                self.assertIn('HEAD:refs/heads/feature/safe', native)
+                self.assertNotIn('refs/heads/stable', native)
+                self.assertAllowed('git push publish', cwd=repo)
 
     def test_abbreviated_head_destinations_are_protected(self):
         repo = make_repo(self.project, 'abbreviated-heads', 'feature/abc-6-work')

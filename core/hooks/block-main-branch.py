@@ -117,11 +117,7 @@ def check_push(args, directory, main, branch_of=None, protected=(), config=None,
         last('branch.' + branch + '.pushRemote') if branch else None) or last('remote.pushDefault') or (
         last('branch.' + branch + '.remote') if branch else None) or (
             remote_names[0] if len(remote_names) == 1 else 'origin')
-    remotes = [remote]
-    groups = config('remotes.' + remote)
-    if groups:
-        # Git versions differ on push groups; a group must never hide a real selected remote.
-        remotes.extend(item for group in groups for item in group.split() if item != remote)
+    # remotes.<group> config selects fetch groups, not additional push destinations.
 
     def guard_destination(destination):
         for target in protected:
@@ -129,56 +125,55 @@ def check_push(args, directory, main, branch_of=None, protected=(), config=None,
                    for ref in (target, 'heads/' + target, 'refs/heads/' + target)):
                 raise Blocked('`git push` targets protected branch `%s`' % target)
 
-    for remote in remotes:
-        mappings = config('remote.' + remote + '.push')
-        if last('remote.' + remote + '.mirror', 'false').lower() in ('true', 'yes', 'on', '1'):
-            raise Blocked('configured mirror push includes protected branches')
-        refspecs = list(positionals[1:])
-        if not refspecs and not tags:
-            refspecs = mappings
-            if not refspecs:
-                mode = last('push.default', 'simple')
-                if mode == 'matching':
-                    refspecs = [':']
-                elif mode in ('upstream', 'tracking'):
-                    refspecs = config('branch.' + branch + '.merge') if branch else []
-                elif mode != 'nothing' and branch:
-                    refspecs = [branch]
-        tag_name = False
-        for spec in refspecs:
-            if tag_name:
-                tag_name = False
+    mappings = config('remote.' + remote + '.push')
+    if last('remote.' + remote + '.mirror', 'false').lower() in ('true', 'yes', 'on', '1'):
+        raise Blocked('configured mirror push includes protected branches')
+    refspecs = list(positionals[1:])
+    if not refspecs and not tags:
+        refspecs = mappings
+        if not refspecs:
+            mode = last('push.default', 'simple')
+            if mode == 'matching':
+                refspecs = [':']
+            elif mode in ('upstream', 'tracking'):
+                refspecs = config('branch.' + branch + '.merge') if branch else []
+            elif mode != 'nothing' and branch:
+                refspecs = [branch]
+    tag_name = False
+    for spec in refspecs:
+        if tag_name:
+            tag_name = False
+            continue
+        if spec == 'tag':
+            tag_name = True
+            continue
+        spec = spec.lstrip('+')
+        if spec.startswith('^'):
+            continue
+        if spec == ':':
+            raise Blocked('matching push refspec includes protected branches')
+        if ':' in spec:
+            _source, destination = spec.split(':', 1)
+            guard_destination(destination or _source)
+            continue
+        source = ('refs/heads/' + branch if spec == 'HEAD' and branch else resolve(spec)) or spec
+        # Git may supply the destination for an unqualified source from remote.<name>.push.
+        destinations = []
+        for mapping in mappings:
+            mapping = mapping.lstrip('+')
+            if ':' not in mapping or mapping.startswith('^'):
                 continue
-            if spec == 'tag':
-                tag_name = True
-                continue
-            spec = spec.lstrip('+')
-            if spec.startswith('^'):
-                continue
-            if spec == ':':
-                raise Blocked('matching push refspec includes protected branches')
-            if ':' in spec:
-                _source, destination = spec.split(':', 1)
-                guard_destination(destination or _source)
-                continue
-            source = ('refs/heads/' + branch if spec == 'HEAD' and branch else resolve(spec)) or spec
-            # Git may supply the destination for an unqualified source from remote.<name>.push.
-            destinations = []
-            for mapping in mappings:
-                mapping = mapping.lstrip('+')
-                if ':' not in mapping or mapping.startswith('^'):
-                    continue
-                pattern, destination = mapping.split(':', 1)
-                patterns = [pattern]
-                if '*' not in pattern and pattern:
-                    patterns.append(('refs/heads/' + branch if pattern == 'HEAD' and branch else resolve(pattern)) or pattern)
-                for source_pattern in set(patterns):
-                    for candidate in (source, spec):
-                        match = re.fullmatch(re.escape(source_pattern).replace(r'\*', '(.*)'), candidate)
-                        if match:
-                            destinations.append(destination.replace('*', match.group(1)) if '*' in source_pattern else destination)
-            for destination in destinations or [source]:
-                guard_destination(destination)
+            pattern, destination = mapping.split(':', 1)
+            patterns = [pattern]
+            if '*' not in pattern and pattern:
+                patterns.append(('refs/heads/' + branch if pattern == 'HEAD' and branch else resolve(pattern)) or pattern)
+            for source_pattern in set(patterns):
+                for candidate in (source, spec):
+                    match = re.fullmatch(re.escape(source_pattern).replace(r'\*', '(.*)'), candidate)
+                    if match:
+                        destinations.append(destination.replace('*', match.group(1)) if '*' in source_pattern else destination)
+        for destination in destinations or [source]:
+            guard_destination(destination)
 
 
 def check_git(args, directory, main, branches=None, protected=()):
