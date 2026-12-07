@@ -75,10 +75,20 @@ def normalize_ref(ref):
     return ref
 
 
-def check_push(args, directory, main, branch_of=None, protected=(), config=None, resolve=None, remote_names=()):
+def supports_push_groups(version):
+    # Git 2.55 added explicit push groups; older Git treats the same name as one remote.
+    match = re.search(r'\bgit version (\d+)\.(\d+)', version or '')
+    if not match:
+        raise Blocked('could not determine Git push-group support; verify the Git executable')
+    return tuple(map(int, match.groups())) >= (2, 55)
+
+
+def check_push(args, directory, main, branch_of=None, protected=(), config=None, resolve=None,
+               remote_names=(), push_groups=False, group_config=None):
     branch_of = branch_of or current_branch
     config = config or (lambda key: [])
     resolve = resolve or (lambda value: value)
+    group_config = group_config or (lambda name: config('remotes.' + name))
     protected = {main, *protected}
     positionals = []
     everything = False
@@ -117,7 +127,19 @@ def check_push(args, directory, main, branch_of=None, protected=(), config=None,
         last('branch.' + branch + '.pushRemote') if branch else None) or last('remote.pushDefault') or (
         last('branch.' + branch + '.remote') if branch else None) or (
             remote_names[0] if len(remote_names) == 1 else 'origin')
-    # remotes.<group> config selects fetch groups, not additional push destinations.
+    def push_remotes(name, visiting=()):
+        members = [item for value in group_config(name)
+                   for item in re.split(r'[ \t\n]+', value) if item]
+        if not members:
+            return [name]
+        if len(members) == 1:
+            return members  # Git handles a single member directly, without another group lookup.
+        if name in visiting:
+            raise Blocked('cyclic push group cannot be verified; use an explicit remote')
+        return [target for member in members for target in push_remotes(member, (*visiting, name))]
+
+    # Only an explicit repository argument expands groups; implicit defaults select one remote.
+    remotes = push_remotes(remote) if push_groups and (positionals or repo_option) else [remote]
 
     def guard_destination(destination):
         for target in protected:
@@ -125,55 +147,56 @@ def check_push(args, directory, main, branch_of=None, protected=(), config=None,
                    for ref in (target, 'heads/' + target, 'refs/heads/' + target)):
                 raise Blocked('`git push` targets protected branch `%s`' % target)
 
-    mappings = config('remote.' + remote + '.push')
-    if last('remote.' + remote + '.mirror', 'false').lower() in ('true', 'yes', 'on', '1'):
-        raise Blocked('configured mirror push includes protected branches')
-    refspecs = list(positionals[1:])
-    if not refspecs and not tags:
-        refspecs = mappings
-        if not refspecs:
-            mode = last('push.default', 'simple')
-            if mode == 'matching':
-                refspecs = [':']
-            elif mode in ('upstream', 'tracking'):
-                refspecs = config('branch.' + branch + '.merge') if branch else []
-            elif mode != 'nothing' and branch:
-                refspecs = [branch]
-    tag_name = False
-    for spec in refspecs:
-        if tag_name:
-            tag_name = False
-            continue
-        if spec == 'tag':
-            tag_name = True
-            continue
-        spec = spec.lstrip('+')
-        if spec.startswith('^'):
-            continue
-        if spec == ':':
-            raise Blocked('matching push refspec includes protected branches')
-        if ':' in spec:
-            _source, destination = spec.split(':', 1)
-            guard_destination(destination or _source)
-            continue
-        source = ('refs/heads/' + branch if spec == 'HEAD' and branch else resolve(spec)) or spec
-        # Git may supply the destination for an unqualified source from remote.<name>.push.
-        destinations = []
-        for mapping in mappings:
-            mapping = mapping.lstrip('+')
-            if ':' not in mapping or mapping.startswith('^'):
+    for remote in remotes:
+        mappings = config('remote.' + remote + '.push')
+        if last('remote.' + remote + '.mirror', 'false').lower() in ('true', 'yes', 'on', '1'):
+            raise Blocked('configured mirror push includes protected branches')
+        refspecs = list(positionals[1:])
+        if not refspecs and not tags:
+            refspecs = mappings
+            if not refspecs:
+                mode = last('push.default', 'simple')
+                if mode == 'matching':
+                    refspecs = [':']
+                elif mode in ('upstream', 'tracking'):
+                    refspecs = config('branch.' + branch + '.merge') if branch else []
+                elif mode != 'nothing' and branch:
+                    refspecs = [branch]
+        tag_name = False
+        for spec in refspecs:
+            if tag_name:
+                tag_name = False
                 continue
-            pattern, destination = mapping.split(':', 1)
-            patterns = [pattern]
-            if '*' not in pattern and pattern:
-                patterns.append(('refs/heads/' + branch if pattern == 'HEAD' and branch else resolve(pattern)) or pattern)
-            for source_pattern in set(patterns):
-                for candidate in (source, spec):
-                    match = re.fullmatch(re.escape(source_pattern).replace(r'\*', '(.*)'), candidate)
-                    if match:
-                        destinations.append(destination.replace('*', match.group(1)) if '*' in source_pattern else destination)
-        for destination in destinations or [source]:
-            guard_destination(destination)
+            if spec == 'tag':
+                tag_name = True
+                continue
+            spec = spec.lstrip('+')
+            if spec.startswith('^'):
+                continue
+            if spec == ':':
+                raise Blocked('matching push refspec includes protected branches')
+            if ':' in spec:
+                _source, destination = spec.split(':', 1)
+                guard_destination(destination or _source)
+                continue
+            source = ('refs/heads/' + branch if spec == 'HEAD' and branch else resolve(spec)) or spec
+            # Git may supply the destination for an unqualified source from remote.<name>.push.
+            destinations = []
+            for mapping in mappings:
+                mapping = mapping.lstrip('+')
+                if ':' not in mapping or mapping.startswith('^'):
+                    continue
+                pattern, destination = mapping.split(':', 1)
+                patterns = [pattern]
+                if '*' not in pattern and pattern:
+                    patterns.append(('refs/heads/' + branch if pattern == 'HEAD' and branch else resolve(pattern)) or pattern)
+                for source_pattern in set(patterns):
+                    for candidate in (source, spec):
+                        match = re.fullmatch(re.escape(source_pattern).replace(r'\*', '(.*)'), candidate)
+                        if match:
+                            destinations.append(destination.replace('*', match.group(1)) if '*' in source_pattern else destination)
+            for destination in destinations or [source]:
+                guard_destination(destination)
 
 
 def check_git(args, directory, main, branches=None, protected=()):
@@ -205,6 +228,17 @@ def check_git(args, directory, main, branches=None, protected=()):
         if result.returncode not in (0, 1):
             raise Blocked('could not resolve the local push configuration; use an explicit verified destination')
         return result.stdout.splitlines() if result.returncode == 0 else []
+    group_entries = None
+
+    def group_config(name):
+        nonlocal group_entries
+        if group_entries is None:
+            result = query('config', '--null', '--get-regexp', '^remotes[.]')
+            if result.returncode not in (0, 1):
+                raise Blocked('could not resolve local push groups; use an explicit verified destination')
+            group_entries = [entry.partition('\n') for entry in result.stdout.split('\0') if entry]
+        # Git compares group names against normalized config keys, preserving exact name case.
+        return [value for key, separator, value in group_entries if separator and key == 'remotes.' + name]
     if sub == "commit":
         if "-h" in rest or "--help" in rest:
             return
@@ -213,7 +247,8 @@ def check_git(args, directory, main, branches=None, protected=()):
     elif sub == "push":
         check_push(rest, directory, main, branch_of, protected, config,
                    lambda value: read_git('rev-parse', '--symbolic-full-name', value),
-                   (read_git('remote') or '').splitlines())
+                   (read_git('remote') or '').splitlines(),
+                   supports_push_groups(read_git('--version')), group_config)
     elif sub in ("checkout", "switch"):
         actual_directory = read_git('rev-parse', '--show-toplevel') or directory
         target = kit_facts.switched_to(sub, rest, actual_directory, main)

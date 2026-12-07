@@ -3,11 +3,13 @@
 """Tests for block-main-branch.py. Run: python3 -m unittest test_block_main_branch.py"""
 
 import json
+import importlib.util
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "block-main-branch.py")
 
@@ -77,6 +79,69 @@ class HookCase(unittest.TestCase):
     def assertAllowed(self, command, cwd=None, **kw):
         result = self.run_hook(command, cwd, **kw)
         self.assertEqual(result.returncode, 0, "expected allow: %r\nstderr: %s" % (command, result.stderr))
+
+
+class PushGroupPolicyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location('push_group_guard', HOOK)
+        cls.guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.guard)
+
+    def test_git_version_boundary(self):
+        for version, expected in [('git version 2.50.1 (Apple Git-155)', False),
+                                  ('git version 2.54.9', False), ('git version 2.55.0.rc0', True),
+                                  ('git version 2.56.1', True), ('git version 3.0.0', True)]:
+            with self.subTest(version=version):
+                self.assertEqual(self.guard.supports_push_groups(version), expected)
+        with self.assertRaises(self.guard.Blocked):
+            self.guard.supports_push_groups('unknown')
+
+    def test_explicit_group_selection_and_implicit_remote_defaults(self):
+        for grouped in (False, True):
+            for selected_protected in (False, True):
+                values = {'remotes.publish': ['other'], 'remote.pushDefault': ['publish'],
+                          'remote.publish.push': ['HEAD:main' if selected_protected else 'HEAD:feature/safe'],
+                          'remote.other.push': ['HEAD:feature/safe' if selected_protected else 'HEAD:main']}
+                for args in (['publish'], ['--repo=publish'], []):
+                    blocked = (not selected_protected) if grouped and args else selected_protected
+                    with self.subTest(grouped=grouped, selected_protected=selected_protected, args=args):
+                        call = lambda: self.guard.check_push(args, '.', 'main', branch_of=lambda d: 'feature/work',
+                            config=lambda key: values.get(key, []), push_groups=grouped)
+                        if blocked:
+                            with self.assertRaises(self.guard.Blocked): call()
+                        else:
+                            call()
+
+    def test_multiple_group_members_and_single_member_lookup(self):
+        values = {'remotes.publish': ['safe protected'], 'remote.safe.push': ['HEAD:feature/safe'],
+                  'remote.protected.push': ['HEAD:main']}
+        call = lambda: self.guard.check_push(['publish'], '.', 'main', branch_of=lambda d: 'feature/work',
+            config=lambda key: values.get(key, []), push_groups=True)
+        with self.assertRaises(self.guard.Blocked): call()
+        values['remotes.publish'] = ['safe']
+        values['remotes.safe'] = ['protected']
+        call()  # A one-member group uses that remote directly.
+        values['remotes.publish'] = ['safe second']
+        values['remote.second.push'] = ['HEAD:feature/second']
+        with self.assertRaises(self.guard.Blocked): call()  # Multi-member pushes invoke each child normally.
+        values['remotes.safe'] = ['publish second']
+        with self.assertRaises(self.guard.Blocked): call()
+
+    def test_group_lookup_uses_exact_normalized_config_key(self):
+        with tempfile.TemporaryDirectory() as root:
+            repo = make_repo(root, 'repo', 'feature/work')
+            git(repo, 'config', 'remote.Publish.url', os.path.join(root, 'unused.git'))
+            git(repo, 'config', 'remote.Publish.push', 'HEAD:feature/safe')
+            git(repo, 'config', 'remote.other.push', 'HEAD:main')
+            git(repo, 'config', 'remotes.Publish', 'other')
+            normalized = subprocess.check_output(['git', '-C', repo, 'config', '--null',
+                                                  '--get-regexp', '^remotes[.]'])
+            self.assertIn(b'remotes.publish\nother\0', normalized)
+            with patch.object(self.guard, 'supports_push_groups', return_value=True):
+                self.guard.check_command('git push Publish', repo, 'main')
+                with self.assertRaises(self.guard.Blocked):
+                    self.guard.check_command('git push publish', repo, 'main')
 
 
 class BlockTests(HookCase):
@@ -350,9 +415,13 @@ class SeparateReleaseBranchTests(HookCase):
         git(repo, 'config', 'remotes.publish', 'other')
         native = subprocess.run(['git', '-C', repo, 'push', '--dry-run', '--porcelain', 'publish'],
                                 capture_output=True, text=True, check=True).stdout
-        self.assertIn('refs/heads/stable', native)
-        self.assertNotIn('refs/heads/feature/abc-5-work', native)
-        self.assertBlocked('git push publish', cwd=repo)
+        grouped = 'refs/heads/feature/abc-5-work' in native
+        if grouped:
+            self.assertNotIn('refs/heads/stable', native)
+            self.assertAllowed('git push publish', cwd=repo)
+        else:
+            self.assertIn('refs/heads/stable', native)
+            self.assertBlocked('git push publish', cwd=repo)
         git(repo, 'config', 'remote.publish.push', 'HEAD:refs/heads/feature/safe')
         git(repo, 'config', 'remote.other.push', 'HEAD:stable')
         for mirror in ('false', 'true'):
@@ -360,9 +429,14 @@ class SeparateReleaseBranchTests(HookCase):
                 git(repo, 'config', 'remote.other.mirror', mirror)
                 native = subprocess.run(['git', '-C', repo, 'push', '--dry-run', '--porcelain', 'publish'],
                                         capture_output=True, text=True, check=True).stdout
-                self.assertIn('HEAD:refs/heads/feature/safe', native)
-                self.assertNotIn('refs/heads/stable', native)
-                self.assertAllowed('git push publish', cwd=repo)
+                if grouped:
+                    if mirror == 'false':
+                        self.assertIn('HEAD:refs/heads/stable', native)
+                    self.assertBlocked('git push publish', cwd=repo)
+                else:
+                    self.assertIn('HEAD:refs/heads/feature/safe', native)
+                    self.assertNotIn('refs/heads/stable', native)
+                    self.assertAllowed('git push publish', cwd=repo)
 
     def test_abbreviated_head_destinations_are_protected(self):
         repo = make_repo(self.project, 'abbreviated-heads', 'feature/abc-6-work')
