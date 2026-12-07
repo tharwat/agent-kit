@@ -1,5 +1,5 @@
 ---
-description: Take a finished, reviewed feature branch to a merged PR on the main branch, verified, with open items filed and the ticket closed.
+description: Integrate a finished, reviewed feature branch through an authorized PR, verified, with the ticket closed.
 argument-hint: "[<ticket>]"
 ---
 <!-- Copyright 2026 Tharwat Abdul-Malik. Part of agent-kit (MIT License). -->
@@ -12,6 +12,10 @@ Invoked as `/discharge [<ticket>]`. With no argument, the key comes from the bra
 (`<BRANCH_PREFIX><ticket-lowercase>-<slug>`), confirmed with ticket op **get** `<ticket>`.
 
 `/discharge` is a merge engine, not a review. It takes a finished feature branch to "merged into `<MAIN_BRANCH>`":
+
+`<MAIN_BRANCH>` names the project's integration target. Preserve any separate production release branch and
+its policy. This command does not promote integration changes to another branch or environment. Verify the
+configured integration deployment after merge; do not report production delivery from an integration merge.
 
 1. Preconditions: post-op report, covered check, peer-review record.
 2. Commit and push what's outstanding; open the PR.
@@ -27,6 +31,8 @@ normally. Don't ask for it and don't run it to satisfy this command. The one exc
 - **Only feature branches ship.** If `git branch --show-current` is `<MAIN_BRANCH>` or doesn't start with
   `<BRANCH_PREFIX>`, stop.
 - **The PR base is always `<MAIN_BRANCH>`.** Verify it before merging.
+- If the project's integration merge triggers production delivery, reuse its scoped G1 authorization or obtain
+  it before the merge. An integration-branch name alone is not production authorization.
 - **Never push or commit to `<MAIN_BRANCH>` directly, and never force-push anything.**
 - **No admin override.** Bypassing branch protection is Owner-Kept Gate G4.
 - **No merge without the owner's explicit yes** (G3), within the authorized scope. Reuse an explicit authorization already supplied in this session;

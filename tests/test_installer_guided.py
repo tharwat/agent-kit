@@ -1,6 +1,7 @@
 # Copyright 2026 Tharwat Abdul-Malik. Part of agent-kit (MIT License).
 """The guided install: preflight, draft, review and --worktree, on a real git checkout with an origin and a lane."""
 import json
+import errno
 import os
 import shutil
 import subprocess
@@ -83,6 +84,262 @@ class Guided(TempDirs, unittest.TestCase):
         self.assertIn("hardening", asked)
         self.assertIn("statusline", asked)  # the one opt-in extra is asked like any choice-only pack
         self.assertNotIn("never-read", json.dumps(d))
+
+    def test_explicit_integration_precedes_remote_default_and_preserves_production(self):
+        git(self.top, "switch", "-q", "-c", "integration/next")
+        write(os.path.join(self.top, "docs", "open.md"), "# Notes\n\nOpen items live on ABC-42.\n")
+        git(self.top, "add", "docs/open.md")
+        git(self.top, "commit", "-q", "-m", "ABC-42: integration-only policy")
+        git(self.top, "push", "-q", "origin", "integration/next")
+        before = git(self.top, "rev-parse", "main")
+        out = os.path.join(self.tmp(), "draft.json")
+        rc, stdout, err = run(["draft", "--target", self.top, "--out", out,
+                               "--integration-branch", "integration/next"])
+        self.assertEqual(rc, 0, stdout + err)
+        with open(out, encoding="utf-8") as fh:
+            d = json.load(fh)
+        self.assertEqual(d["facts"]["MAIN_BRANCH"]["value"], "integration/next")
+        self.assertEqual(d["facts"]["OPEN_ITEMS_TICKET"]["value"], "ABC-42")
+        self.assertEqual(d["facts"]["RELEASE_BRANCH"]["value"], "none")
+        self.assertIn("origin/integration/next", d["notes"]["read_from"])
+        wt = d["notes"]["install_worktree"]
+        self.assertEqual(git(wt, "rev-parse", "HEAD"), git(self.top, "rev-parse", "origin/integration/next"))
+        self.assertEqual(git(self.top, "rev-parse", "main"), before)
+        self.assertEqual(git(self.top, "branch", "--show-current"), "integration/next")
+
+    def test_an_install_attempt_cannot_silently_change_integration_target(self):
+        self.draft()
+        git(self.top, "push", "-q", "origin", "main:refs/heads/integration")
+        with self.assertRaises(agent_kit.KitError):
+            agent_kit.draft(agent_kit.Kit(KIT), self.top, integration="integration")
+
+    def test_branch_selection_preserves_slashes_and_reuses_recorded_answers(self):
+        git(self.top, "push", "-q", "origin", "main:refs/heads/integration/next")
+        git(self.top, "remote", "set-head", "origin", "integration/next")
+        self.assertEqual(agent_kit.select_integration_branch(self.top), "integration/next")
+        answers = {"facts": {"MAIN_BRANCH": {"value": "integration/next", "source": "found"}}}
+        pf = agent_kit.preflight(agent_kit.Kit(KIT), self.top, answers)
+        branch = next(i for i in pf["items"] if i["check"] == "origin main branch")
+        self.assertEqual(branch["detail"], "origin/integration/next")
+        self.assertTrue(branch["ok"])
+        write(os.path.join(self.top, agent_kit.LOCK_PATH), json.dumps({
+            "files": {}, "answers": {"facts": {"MAIN_BRANCH": "integration/next"}}}))
+        git(self.top, "remote", "set-head", "origin", "main")
+        self.assertEqual(agent_kit.select_integration_branch(self.top), "integration/next")
+
+    def test_preflight_without_answers_is_read_only_and_honors_integration(self):
+        git(self.top, "push", "-q", "origin", "main:refs/heads/integration/next")
+        before = snapshot(self.top)
+        worktrees = git(self.top, "worktree", "list", "--porcelain")
+        rc, out, err = run(["preflight", "--target", self.top, "--integration-branch", "integration/next", "--json"])
+        self.assertIn(rc, (0, 1), err)
+        data = json.loads(out)
+        branch = next(i for i in data["items"] if i["check"] == "origin main branch")
+        self.assertEqual(branch["detail"], "origin/integration/next")
+        self.assertEqual(snapshot(self.top), before)
+        self.assertEqual(git(self.top, "worktree", "list", "--porcelain"), worktrees)
+        self.assertNotIn("refs/heads/agent-kit/install", git(self.top, "for-each-ref", "--format=%(refname)"))
+
+    def test_legacy_attempt_keeps_its_lock_target_without_branch_metadata(self):
+        git(self.top, "push", "-q", "origin", "main:refs/heads/integration/next")
+        git(self.top, "config", "branch.autoSetupMerge", "false")
+        draft = agent_kit.draft(agent_kit.Kit(KIT), self.top, integration="integration/next")
+        wt = draft["notes"]["install_worktree"]
+        write(os.path.join(wt, agent_kit.LOCK_PATH), json.dumps({
+            "files": {}, "kit": {"version": "1.16.0"},
+            "answers": {"facts": {"MAIN_BRANCH": "integration/next"}}}))
+        git(self.top, "config", "--unset", "branch.agent-kit/install.agentKitIntegration")
+        again = agent_kit.draft(agent_kit.Kit(KIT), self.top)
+        self.assertEqual(again["facts"]["MAIN_BRANCH"]["value"], "integration/next")
+        self.assertIn("origin/integration/next", again["notes"]["read_from"])
+        self.assertEqual(again["notes"]["install_worktree"], wt)
+
+    def _commit_install(self):
+        _path, draft = self.draft()
+        rc, out, err = run(["apply", "--target", self.top, "--answers", self.filled(draft), "--worktree"])
+        self.assertEqual(rc, 0, out + err)
+        wt = draft["notes"]["install_worktree"]
+        git(wt, "add", "-A")
+        git(wt, "commit", "-q", "-m", "ABC-60: install")
+        return wt
+
+    def test_removed_worktree_with_retained_branch_starts_upgrade_from_integration(self):
+        wt = self._commit_install()
+        old = git(wt, "rev-parse", "HEAD")
+        git(wt, "push", "-q", "origin", "HEAD:main")
+        git(self.top, "worktree", "remove", wt)
+        other = os.path.join(self.tmp(), "updater")
+        subprocess.run(["git"] + GIT_ID + ["clone", "-q", self.origin, other], check=True, capture_output=True)
+        write(os.path.join(other, "advanced.md"), "new integration commit\n")
+        git(other, "add", "advanced.md")
+        git(other, "commit", "-q", "-m", "ABC-61: advance integration")
+        git(other, "push", "-q", "origin", "main")
+        _path, draft = self.draft()
+        new = draft["notes"]["install_worktree"]
+        self.assertEqual(git(new, "rev-parse", "HEAD"), git(other, "rev-parse", "HEAD"))
+        preserved = git(self.top, "for-each-ref", "--format=%(objectname)", "refs/heads/agent-kit/install-*")
+        self.assertIn(old, preserved)
+
+    def test_remote_merge_is_seen_before_reusing_existing_worktree(self):
+        wt = self._commit_install()
+        git(wt, "push", "-q", "origin", agent_kit.INSTALL_BRANCH)
+        other = os.path.join(self.tmp(), "merger")
+        subprocess.run(["git"] + GIT_ID + ["clone", "-q", self.origin, other], check=True, capture_output=True)
+        git(other, "merge", "--no-ff", "-m", "ABC-62: merge install", "origin/" + agent_kit.INSTALL_BRANCH)
+        git(other, "push", "-q", "origin", "main")
+        merged = git(other, "rev-parse", "HEAD")
+        self.assertNotEqual(git(self.top, "rev-parse", "origin/main"), merged)
+        _path, draft = self.draft()
+        new = draft["notes"]["install_worktree"]
+        self.assertEqual(git(new, "rev-parse", "HEAD"), merged)
+        self.assertTrue(os.path.isdir(wt + '-' + agent_kit.Kit(KIT).version))
+
+    def test_completed_legacy_branch_without_reflogs_starts_current_upgrade(self):
+        git(self.top, 'config', 'core.logAllRefUpdates', 'false')
+        wt = self._commit_install()
+        old = git(wt, 'rev-parse', 'HEAD')
+        git(wt, 'push', '-q', 'origin', 'HEAD:main')
+        git(self.top, 'worktree', 'remove', wt)
+        # Model a legacy installer, before durable start metadata existed.
+        if agent_kit.git_out(self.top, 'config', '--get', 'branch.agent-kit/install.agentKitStart'):
+            git(self.top, 'config', '--unset', 'branch.agent-kit/install.agentKitStart')
+        other = os.path.join(self.tmp(), 'without-reflog-updater')
+        subprocess.run(['git'] + GIT_ID + ['clone', '-q', self.origin, other], check=True, capture_output=True)
+        write(os.path.join(other, 'advanced.md'), 'current integration\n')
+        git(other, 'add', 'advanced.md')
+        git(other, 'commit', '-q', '-m', 'ABC-63: advance integration')
+        git(other, 'push', '-q', 'origin', 'main')
+        self.assertEqual(git(self.top, 'reflog', 'show', '--format=%H', agent_kit.INSTALL_BRANCH), '')
+        _path, draft = self.draft()
+        new = draft['notes']['install_worktree']
+        self.assertEqual(git(new, 'rev-parse', 'HEAD'), git(other, 'rev-parse', 'HEAD'))
+        self.assertIn(old, git(self.top, 'for-each-ref', '--format=%(objectname)', 'refs/heads/agent-kit/install-*'))
+        _path, repeated = self.draft()
+        self.assertEqual(repeated['notes']['install_worktree'], new)
+
+    def test_inherited_lock_does_not_complete_unmerged_hand_work(self):
+        first = self._commit_install()
+        git(first, 'push', '-q', 'origin', 'HEAD:main')
+        _path, draft = self.draft()
+        wt = draft['notes']['install_worktree']
+        write(os.path.join(wt, 'hand-work.md'), 'unfinished customization\n')
+        git(wt, 'add', 'hand-work.md')
+        git(wt, 'commit', '-q', '-m', 'ABC-64: preserve hand work')
+        tip = git(wt, 'rev-parse', 'HEAD')
+        self.assertFalse(agent_kit.earlier_attempt(self.top, 'main')['finished'])
+        _path, again = self.draft()
+        self.assertEqual(again['notes']['install_worktree'], wt)
+        self.assertEqual(git(wt, 'rev-parse', 'HEAD'), tip)
+        self.assertEqual(read(os.path.join(wt, 'hand-work.md')), 'unfinished customization\n')
+
+    def test_completion_proof_includes_submodules_ignored_by_project_diff_config(self):
+        wt = self._commit_install()
+        first = git(wt, 'rev-parse', 'HEAD')
+        module = 'vendor/dependency'
+        os.makedirs(os.path.join(wt, module), exist_ok=True)
+        git(wt, 'update-index', '--add', '--cacheinfo', '160000,' + first + ',' + module)
+        git(wt, 'commit', '-q', '-m', 'ABC-68: record dependency pointer')
+        start = git(wt, 'rev-parse', 'HEAD')
+        git(wt, 'push', '-q', 'origin', 'HEAD:main')
+        git(wt, 'config', 'branch.agent-kit/install.agentKitStart', start)
+        git(wt, 'config', 'diff.ignoreSubmodules', 'all')
+        git(wt, 'update-index', '--cacheinfo', '160000,' + start + ',' + module)
+        write(os.path.join(wt, 'hand-work.md'), 'land both changes\n')
+        git(wt, 'add', 'hand-work.md')
+        git(wt, 'commit', '-q', '-m', 'ABC-69: dependency and regular hand work')
+        other = os.path.join(self.tmp(), 'partial-integration')
+        subprocess.run(['git'] + GIT_ID + ['clone', '-q', self.origin, other], check=True, capture_output=True)
+        write(os.path.join(other, 'hand-work.md'), 'land both changes\n')
+        git(other, 'add', 'hand-work.md')
+        git(other, 'commit', '-q', '-m', 'ABC-70: land regular path only')
+        git(other, 'push', '-q', 'origin', 'main')
+        git(self.top, 'fetch', '-q', 'origin')
+        self.assertFalse(agent_kit.install_landed(self.top, 'main', 0))
+        self.assertFalse(agent_kit.earlier_attempt(self.top, 'main')['finished'])
+        _path, draft = self.draft()
+        self.assertEqual(draft['notes']['install_worktree'], wt)
+        os.makedirs(os.path.join(other, module), exist_ok=True)
+        git(other, 'update-index', '--cacheinfo', '160000,' + start + ',' + module)
+        git(other, 'commit', '-q', '-m', 'ABC-71: land dependency pointer')
+        git(other, 'push', '-q', 'origin', 'main')
+        git(self.top, 'fetch', '-q', 'origin')
+        self.assertTrue(agent_kit.install_landed(self.top, 'main', 0))
+        git(other, 'update-index', '--cacheinfo', '160000,' + first + ',' + module)
+        git(other, 'commit', '-q', '-m', 'ABC-72: later dependency update')
+        git(other, 'push', '-q', 'origin', 'main')
+        git(self.top, 'fetch', '-q', 'origin')
+        self.assertTrue(agent_kit.install_landed(self.top, 'main', 0))
+
+    def test_completion_proof_preserves_literal_whitespace_and_magic_paths(self):
+        first = self._commit_install()
+        git(first, 'push', '-q', 'origin', 'HEAD:main')
+        for name in (' hand-work.md', '\thand-work.md', '\nhand-work.md', '\rhand-work.md',
+                     '\r\nhand-work.md', ':(glob)hand-work*'):
+            _path, draft = self.draft()
+            wt = draft['notes']['install_worktree']
+            write(os.path.join(wt, name), 'unmerged literal path\n')
+            git(wt, '--literal-pathspecs', 'add', '--', name)
+            git(wt, 'commit', '-q', '-m', 'ABC-67: literal hand work')
+            with self.subTest(filename=name):
+                self.assertFalse(agent_kit.earlier_attempt(self.top, 'main')['finished'])
+                _path, again = self.draft()
+                self.assertEqual(again['notes']['install_worktree'], wt)
+                self.assertEqual(read(os.path.join(wt, name)), 'unmerged literal path\n')
+            git(wt, 'push', '-q', 'origin', 'HEAD:main')
+
+    def test_completion_proof_preserves_undecodable_filename_bytes(self):
+        first = self._commit_install()
+        git(first, 'push', '-q', 'origin', 'HEAD:main')
+        _path, draft = self.draft()
+        wt = draft['notes']['install_worktree']
+        name = os.fsdecode(b'\xffhand-work.md')
+        try:
+            write(os.path.join(wt, name), 'unmerged filename bytes\n')
+        except OSError as exc:
+            if exc.errno in (errno.EPERM, errno.EINVAL, errno.EILSEQ):
+                self.skipTest('host cannot create an undecodable filename; CR/CRLF cases remain unconditional')
+            raise
+        git(wt, '--literal-pathspecs', 'add', '--', name)
+        git(wt, 'commit', '-q', '-m', 'ABC-68: filename bytes')
+        tip = git(wt, 'rev-parse', 'HEAD')
+        self.assertFalse(agent_kit.earlier_attempt(self.top, 'main')['finished'])
+        self.assertEqual(git(wt, 'rev-parse', 'HEAD'), tip)
+
+    def _completed_install_after_lock_advance(self, squash):
+        if not squash:
+            git(self.top, 'config', 'core.logAllRefUpdates', 'false')
+        wt = self._commit_install()
+        old = git(wt, 'rev-parse', 'HEAD')
+        git(wt, 'push', '-q', 'origin', agent_kit.INSTALL_BRANCH)
+        if not squash:
+            git(self.top, 'config', '--unset', 'branch.agent-kit/install.agentKitStart')
+        other = os.path.join(self.tmp(), 'lock-writer')
+        subprocess.run(['git'] + GIT_ID + ['clone', '-q', self.origin, other], check=True, capture_output=True)
+        if squash:
+            git(other, 'merge', '--squash', 'origin/' + agent_kit.INSTALL_BRANCH)
+            git(other, 'commit', '-q', '-m', 'ABC-65: squash install')
+        else:
+            git(other, 'merge', '--no-ff', '-m', 'ABC-65: merge install', 'origin/' + agent_kit.INSTALL_BRANCH)
+        git(other, 'push', '-q', 'origin', 'main')
+        git(self.top, 'fetch', '-q', 'origin')
+        self.assertTrue(agent_kit.install_landed(self.top, 'main', 0))
+        lock_path = os.path.join(other, agent_kit.LOCK_PATH)
+        lock = json.loads(read(lock_path)); lock['kit']['version'] = '1.17.0-rc.2'
+        write(lock_path, json.dumps(lock))
+        git(other, 'add', agent_kit.LOCK_PATH)
+        git(other, 'commit', '-q', '-m', 'ABC-66: advance installed lock')
+        git(other, 'push', '-q', 'origin', 'main')
+        git(self.top, 'fetch', '-q', 'origin')
+        self.assertTrue(agent_kit.install_landed(self.top, 'main', 0))
+        _path, draft = self.draft()
+        self.assertEqual(git(draft['notes']['install_worktree'], 'rev-parse', 'HEAD'), git(other, 'rev-parse', 'HEAD'))
+        self.assertIn(old, git(self.top, 'for-each-ref', '--format=%(objectname)', 'refs/heads/agent-kit/install-*'))
+
+    def test_squashed_install_stays_complete_after_another_lock_update(self):
+        self._completed_install_after_lock_advance(squash=True)
+
+    def test_legacy_merged_install_stays_complete_after_another_lock_update(self):
+        self._completed_install_after_lock_advance(squash=False)
 
     def test_draft_and_preflight_write_nothing_in_the_project(self):
         before, lane = snapshot(self.top), snapshot(self.lane)

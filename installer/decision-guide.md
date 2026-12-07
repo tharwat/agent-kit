@@ -167,13 +167,15 @@ upgrades follow them without asking again.
 - **Recommend:** `kit`. A fixed cap ends tickets with known bugs and fills the tracker.
 - **Pro:** defects are prevented or fixed, not filed. **Con:** more agents run before the code is written.
 
-### branch-model: Long-lived branches besides main
+### branch-model: Integration and production release roles
 
-- **Kit:** one long-lived branch, plus a short-lived branch per ticket.
-- **Check:** `qa`, `develop` or `staging` branches, and deploys tied to them.
-- **Recommend:** `kit` if those branches are unused. If they are live, `other`: install, and the owner adapts
-  `/discharge` and `/verify` for the extra branch.
-- **Pro:** one path to production. **Con:** a team that relies on a QA branch has to adapt the commands.
+- **Kit:** feature branches integrate into `MAIN_BRANCH`; `RELEASE_BRANCH` records the production role separately.
+- **Check:** existing branch/deployment policy, protected production targets, and standing permissions. The remote
+  default is discovery metadata, not authority to change the project's delivery model.
+- **Recommend:** retain the existing integration/release roles and gates. Read an explicit policy before asking;
+  use `none` for an unconfigured production role. Neither fact grants production access or promotion.
+- **Pro:** existing project delivery policy is preserved. **Con:** genuinely missing release policy needs an owner
+  decision before production delivery, while ordinary integration can continue.
 
 ### merge-rights: Who may merge to main
 

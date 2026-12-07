@@ -13,11 +13,13 @@ from workflow_controller import Incomplete, encoded
 
 class SymphonyHost:
     def __init__(self, factory, run, workspace, delivered, reviewer, effects, deadline,
-                 title='Configured workflow', description='Complete the authorized local workflow.', *, validate_stage):
+                 title='Configured workflow', description='Complete the authorized local workflow.', *, validate_stage,
+                 peer_reviewer=None, review_accepted=None):
         self.factory, self.run = factory, run
         self.workspace, self.delivered = Path(workspace).resolve(), Path(delivered).resolve()
         self.reviewer, self.effects = reviewer, effects
         self.validate_stage = validate_stage
+        self.peer_reviewer, self.review_accepted = peer_reviewer, review_accepted
         self.title, self.description = title, description
         self.thread = None
         controller = factory()
@@ -79,7 +81,7 @@ class SymphonyHost:
                     row = controller.db.execute('SELECT * FROM workflow WHERE run=?', (self.run,)).fetchone()
                     if row['pending']:
                         return self.response('checking', 'Host verification is active; no user action is needed.')
-                    allowed = {'triage': [None], 'operate': ['triage'], 'post-op': ['operate', 'post-op'],
+                    allowed = {'triage': [None], 'operate': ['triage'], 'post-op': ['operate', 'post-op', 'peer-review'],
                                'peer-review': ['post-op'], 'discharge': ['peer-review']}
                     if stage not in allowed or row['stage'] not in allowed[stage]:
                         return self.response('rejected', 'Invalid stage order; inspect trialStatus.')
@@ -124,16 +126,27 @@ class SymphonyHost:
                         report = self.reviewer(self.workspace, prior, state['deadline'], f'{self.run}:review:{row["attempt"]}')
                         controller.db.execute('UPDATE workflow SET feedback=? WHERE run=?', (encoded(report), self.run))
                         controller.approve_review(self.run, report)
+                        if self.review_accepted is not None:
+                            self.review_accepted(report)
                     if stage == 'peer-review':
                         if controller.current(self.run)['review'] is None:
                             raise Incomplete('mandatory post-op review is incomplete')
+                        if self.peer_reviewer is not None:
+                            state = controller.current(self.run)
+                            prior = [dict(x) for x in controller.db.execute('SELECT * FROM findings WHERE run=?', (self.run,))]
+                            report = self.peer_reviewer(self.workspace, prior, state['deadline'], f'{self.run}:peer:{row["attempt"]}')
+                            controller.db.execute('UPDATE workflow SET feedback=? WHERE run=?', (encoded(report), self.run))
+                            controller.approve_review(self.run, report)
+                            if self.review_accepted is not None:
+                                self.review_accepted(report)
                     if stage == 'discharge':
                         controller.deliver(self.run, self.effects(), self.delivered)
                     controller.db.execute('UPDATE workflow SET stage=?,pending=NULL,error=NULL WHERE run=?', (stage, self.run))
                     controller.event(self.run, accepted_stage=stage)
                 except Exception as error:
-                    controller.db.execute('UPDATE workflow SET pending=NULL,error=? WHERE run=?', (str(error), self.run))
-                    controller.event(self.run, host_error=str(error))
+                    message = ('delivery dependency failed: ' if stage == 'discharge' else '') + str(error)
+                    controller.db.execute('UPDATE workflow SET pending=NULL,error=? WHERE run=?', (message, self.run))
+                    controller.event(self.run, host_error=message)
                 finally: controller.close()
         except Incomplete:
             # Another host owns the same durable job. Leave its pending intent intact.

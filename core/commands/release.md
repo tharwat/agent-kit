@@ -1,5 +1,5 @@
 ---
-description: Go/no-go checklist for releasing what is on the main branch to production. Stops for the owner's yes (G1).
+description: Go/no-go checklist for the configured production release branch. Requires the owner's scoped yes (G1).
 argument-hint: "[<last-released-commit-or-tag>]"
 ---
 <!-- Copyright 2026 Tharwat Abdul-Malik. Part of agent-kit (MIT License). -->
@@ -8,19 +8,24 @@ argument-hint: "[<last-released-commit-or-tag>]"
 
 # /release
 
-Decides whether `<MAIN_BRANCH>` is ready for production. A production build or release is **G1**: this command
+Decides whether `<RELEASE_BRANCH>` is ready for production. A production build or release is **G1**: this command
 never starts one without the owner's explicit yes.
+
+`<MAIN_BRANCH>` is the feature-integration target, not a production-delivery grant. Read the existing project
+policy and recorded install decisions before selecting a release target. If `<RELEASE_BRANCH>` is `none`,
+resolve it from an explicit existing policy or ask for the missing release decision. Never infer it from the
+integration branch or the remote default. A declared branch does not override a project restriction on using it.
 
 ## Step 1: Scope
 
-A release is what is on `origin/<MAIN_BRANCH>`. Unmerged branches are not in it, whatever their status. The range
+A release is what is on `origin/<RELEASE_BRANCH>`. Unmerged branches are not in it, whatever their status. The range
 starts at the last released commit: take it from the argument, the newest release tag, or what a deploy pack
 reports as live. If none of those gives it, stop with NEEDS_CONTEXT.
 
 ```bash
 git fetch origin
-git log --oneline <last-released>..origin/<MAIN_BRANCH>
-git diff --stat <last-released>..origin/<MAIN_BRANCH>
+git log --oneline <last-released>..origin/<RELEASE_BRANCH>
+git diff --stat <last-released>..origin/<RELEASE_BRANCH>
 ```
 
 List the `<TICKET_PREFIX>-<n>` tickets in the range, and any commit with no ticket.
@@ -55,7 +60,8 @@ Every schema migration in the range needs:
 In the order the steps would run:
 
 1. **Code**: the previous release to return to. Revert with `git revert` on a new branch through `/discharge`, never by
-   force-pushing `<MAIN_BRANCH>`. A deploy pack may offer a faster platform rollback.
+   force-pushing either protected branch. Follow the project's separate release-promotion policy when its release
+   branch differs from integration; `/discharge` targets integration only. A deploy pack may offer a faster rollback.
 2. **Schema**: each backout, newest first.
 3. **Irreversible effects**: anything from the list in `docs/agent/verify-map.md` that the release may trigger, and
    how to contain each one.

@@ -1,8 +1,8 @@
 {
   "$schema": "../../schemas/pack.schema.json",
   "name": "symphony",
-  "version": "0.1.0",
-  "description": "Opt-in host integration library for durable local Symphony workflow recovery; requires a project-specific trusted adapter.",
+  "version": "0.2.0-rc.1",
+  "description": "Opt-in unattended Symphony runner with built-in isolated workspaces, independent review, recovery and verified local or GitHub PR delivery.",
   "kind": "workflow",
   "requires": [
     "core"
@@ -11,7 +11,7 @@
   "detect": {
     "files": [],
     "package_deps": [],
-    "ask": "Install the Symphony host integration library? It requires a trusted local adapter before it can run."
+    "ask": "Install the unattended Symphony runner? Built-in adapters reduce setup; pinned local runtimes and explicit run budgets are required."
   },
   "facts": [],
   "files": [
@@ -20,8 +20,16 @@
       "dest": ".claude/packs/symphony.md"
     },
     {
-      "src": "scripts/workflow_symphony.py",
-      "dest": ".claude/scripts/workflow_symphony.py"
+      "src": "scripts/*.py",
+      "dest": ".claude/scripts/"
+    },
+    {
+      "src": "commands/unattended.md",
+      "dest": ".claude/commands/unattended.md"
+    },
+    {
+      "src": "docs/unattended-example.md",
+      "dest": "docs/workflow/unattended-example.md"
     }
   ],
   "hooks": [],

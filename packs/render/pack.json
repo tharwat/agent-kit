@@ -1,6 +1,6 @@
 {
   "name": "render",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Render hosting: post-merge deploy-live and log checks, release checks for services and env groups, and runtime-fit rules for memory-bound work.",
   "kind": "stack",
   "requires": ["core"],
@@ -13,10 +13,10 @@
   "facts": [
     {
       "name": "DEPLOY_SERVICES",
-      "meaning": "A markdown table: code area (path glob) -> Render service name(s). Shared code lists every service built from it.",
+      "meaning": "A markdown table: code area (path glob) -> Render services, with each service's existing integration/production role and branch. Shared code lists every service built from it.",
       "example": "| Code area | Services |\n|---|---|\n| `src/api/**` | `acme-web` |\n| `src/jobs/**` | `acme-worker` |\n| `src/lib/**` | `acme-web`, `acme-worker` |",
       "required": true,
-      "ask": "Which Render service runs which code? The installer lists the services from render.yaml; for each code area, name the service(s) that build it, and mark shared code that several services build."
+      "ask": "Which Render service runs which code? Preserve each service's existing integration/production role and configured branch from project policy and render.yaml; do not infer production authority from a branch name. Mark shared code that several services build."
     },
     {
       "name": "ENV_GROUPS",

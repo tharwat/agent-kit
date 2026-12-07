@@ -8,6 +8,14 @@ own. Move each shipped lesson to the CHANGELOG entry that shipped it.
 
 ## Waiting
 
+- **Reusing a store hid a new lifecycle.** A plan recorded a new persistent result but called its lifecycle empty
+  because the helper already existed. Plan and final reviews accepted it; an independent replay found stale
+  failure guidance after recovery. A changed write needs create/change/clear proof through its real readers,
+  including recovery and independent writers. Store reuse does not remove that obligation. A later measured
+  run added lifecycle rows but called obsolete failure guidance historical, with tests asserting its retention;
+  the same defect survived. Current status is the default. A history exception needs an explicit request or
+  existing policy and visibly past-event presentation; the worker's plan, comment or test cannot create intent.
+  The stronger correction is prepared; model validation and release are pending.
 - **A blind pre-code check did not hold up on a large live ticket.** On replays of four past tickets it covered 59%
   of the first-draft bugs. Live, on a large ticket, it fully covered 6 of 38 and partly covered 11. In 4 cases its
   own expectations prescribed the defect. Its tests exercised one path each, so even the covered bugs got through.
@@ -37,3 +45,13 @@ own. Move each shipped lesson to the CHANGELOG entry that shipped it.
   were one fact (is the item still for sale when a queued message is sent), answered from a side effect instead of
   the stored status. Round 1's grouper named no shared cause, so each send path was patched on its own and the next
   round found the next path.
+
+
+## Resolved conditions and retained failure messages
+
+A duration or manual-dismiss rule controls notification persistence; it does not establish a product requirement
+to preserve resolved failures as history. A review must not substitute past-tense wording or a retention test for
+the reported recovery outcome. Unless explicit authority requires retention after resolution, verify cleanup or
+update after local success and independent resolution, with unrelated and unresolved notices preserved. Remove
+that cleanup in a counterfactual and require the recovery proof to fail. The prospective clarification is in the
+triage command and native plan/final review prompts; application-quality validation remains pending.

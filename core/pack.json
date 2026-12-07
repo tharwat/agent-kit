@@ -1,7 +1,7 @@
 {
   "$schema": "../schemas/pack.schema.json",
   "name": "core",
-  "version": "1.16.0",
+  "version": "1.17.0-rc.1",
   "description": "The workflow core: triage, operate, post-op, peer-review, discharge and the supporting commands, rules, hooks and Claude/Codex sync. Always installed.",
   "kind": "core",
   "requires": [],
@@ -13,7 +13,7 @@
     {"name": "PROJECT_SUMMARY", "meaning": "One line on what the product does", "example": "Invoicing for small agencies", "required": true,
      "ask": "In one line, what does this product do?"},
     {"name": "TICKET_SYSTEM", "meaning": "The installed ticket pack", "example": "jira", "default": "jira", "required": true,
-     "ask": "Which ticket system does this project use? (v1 supports jira)"},
+     "ask": "Which ticket system does this project use: local-tickets (no account) or jira?"},
     {"name": "TICKET_PREFIX", "meaning": "Ticket key prefix (keys look like ABC-123)", "example": "ABC", "required": true,
      "ask": "What is the ticket key prefix (the ABC in ABC-123)?"},
     {
@@ -23,8 +23,10 @@
       "required": true,
       "ask": "What prefix should this project's MCP server names get? Use the project's short name and an underscore (acme_ makes acme_jira, acme_supabase), so one project's agent never calls another project's Jira or database. Lowercase letters, digits and _ only; answer none for no prefix."
     },
-    {"name": "MAIN_BRANCH", "meaning": "The only long-lived branch", "example": "main", "default": "main", "required": true,
-     "ask": "What is the main branch called? The kit assumes it is the only long-lived branch."},
+    {"name": "MAIN_BRANCH", "meaning": "Configured feature-integration branch (legacy fact name)", "example": "main", "default": "main", "required": true,
+     "ask": "Which existing branch receives feature integration under this project's policy?"},
+    {"name": "RELEASE_BRANCH", "meaning": "Production release branch, or none until explicitly configured", "example": "none", "default": "none", "required": false,
+     "ask": "Which branch does the existing production-release policy name? Use none if production delivery is not configured; do not infer it from the default branch."},
     {"name": "BRANCH_PREFIX", "meaning": "Feature branch prefix", "example": "feature/", "default": "feature/", "required": false,
      "ask": "What prefix should feature branches use?"},
     {"name": "HAS_CI", "meaning": "true means /discharge waits for required checks before merging", "example": "false", "default": "false", "required": false,

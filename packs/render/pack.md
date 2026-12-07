@@ -11,7 +11,8 @@ Steps this pack adds to core commands. Each command reads its own section at its
 | `ENV_GROUPS` | `{{ENV_GROUPS}}` | Each env group and the services that must link it |
 | `RUNTIME_MEMORY_LIMIT` | `{{RUNTIME_MEMORY_LIMIT}}` | The memory ceiling of the smallest instance that runs app code |
 
-`DEPLOY_SERVICES` (code area → service; one row per area, shared code lists every service built from it):
+`DEPLOY_SERVICES` (code area → service; retain each service's recorded integration/production role and branch;
+shared code lists every service built from it):
 
 {{DEPLOY_SERVICES}}
 
@@ -49,16 +50,23 @@ with a byte cap enforced during the transfer? Can a failed local step lose work 
 
 ## /verify
 
-**Step 0 (pre-merge).** A feature branch is deployed nowhere; Render builds from `<MAIN_BRANCH>`. The local run is
-the pre-merge evidence. For a memory-heavy change, the verdict says plainly that the local run shows it works, not
-that it fits `<RUNTIME_MEMORY_LIMIT>`; peak memory after deploy is part of the post-merge half.
+**Step 0 (pre-merge).** Use the project's verify map and authorized local, QA or preview environment. Read each
+affected service's configured branch and recorded role; do not assume every service builds integration or that a
+feature branch has no preview. An unavailable required environment stays pending verification. For a memory-heavy
+change, a local run shows it works, not that it fits `<RUNTIME_MEMORY_LIMIT>`; measure peak memory in the required
+deployed environment. Branch metadata grants no production access or delivery authorization.
 
 **Step 3 (post-merge).**
 
 1. **Affected services.** Map each changed path to its services with `DEPLOY_SERVICES`. Shared code → **every**
-   service built from it. A service with auto-deploy off (`get_service`) doesn't deploy on merge: deploying it is
-   a release (G1). Say so, and leave it to the owner.
-2. **Deploy.** For each affected service, `list_deploys` and find the deploy of the merge commit (or a newer one).
+   service built from it. Check `get_service` against its recorded role and branch. Integration verification
+   covers services configured to deploy `<MAIN_BRANCH>`. A service building a separate `<RELEASE_BRANCH>` does
+   not deploy from an integration merge: report `not deployed by integration; release verification pending`.
+   Do not mark a required production/QA gate passed from that exclusion. Unknown service policy is NEEDS_CONTEXT.
+   Auto-deploy off means the merge cannot verify a deployment; retain the required check as pending. A production
+   deployment requires scoped G1 authorization, including when both roles use the same branch.
+2. **Deploy.** For each service that actually deploys this integration merge, `list_deploys` and find its deploy
+   of the merge commit (or a newer one).
    - In progress → check again every 30 seconds, up to 20 minutes. Still not live → `⚠️ PARTIAL`, naming the
      service and status.
    - `live` → record its id and time.
@@ -70,13 +78,16 @@ that it fits `<RUNTIME_MEMORY_LIMIT>`; peak memory after deploy is part of the p
 4. **Memory-heavy change.** `get_metrics` (memory) for the service over the first real runs: peak under
    `<RUNTIME_MEMORY_LIMIT>`, and no restart in `list_events`.
 
-`Post-merge:` line: `<service> — deploy <id> live at <time>; log line seen` (one per service).
+`Post-merge:` line: `<service> — integration deploy <id> live at <time>; log line seen`, or the explicit pending/
+not-deployed status above. Do not report production delivery from a separate integration merge.
 
 ## /discharge
 
 - **At the hook after Step 2:** record each affected service's current `live` deploy id (`list_deploys`) in
-  `.claude/state/<ticket>/render-before.txt`. It is the rollback target, and it tells the new deploy apart.
-- **Step 4.1:** run this pack's `/verify` Step 3. A failed build or update follows `/discharge`'s "main is broken" path.
+  `.claude/state/<ticket>/render-before.txt`, with each service's role and branch. It is the rollback target and
+  distinguishes the new deploy. Do not promote a separate release branch as part of integration discharge.
+- **Step 4.1:** run this pack's `/verify` Step 3. A failed integration build/update follows `/discharge`'s broken
+  integration path; pending release or QA verification remains visible under the project's policy.
 
 ## /investigate
 
@@ -91,9 +102,11 @@ that it fits `<RUNTIME_MEMORY_LIMIT>`; peak memory after deploy is part of the p
 
 ## /release
 
-1. **Services.** For each service in `DEPLOY_SERVICES`: `get_service` shows it builds from `<MAIN_BRANCH>`, is not
-   suspended, and its latest deploy is `live` with a commit inside the release range. Record each live deploy id;
-   these are the rollback targets.
+1. **Services.** Core must first resolve the explicit `<RELEASE_BRANCH>` and scoped G1 authorization. For every
+   service recorded as production in `DEPLOY_SERVICES`, `get_service` must agree with that release branch, not an
+   inferred integration branch. It must not be suspended, and its latest deploy must be `live` with a commit in
+   the release range. Record each deploy id as a rollback target. Integration-only services are not production
+   release evidence. Missing role/branch policy is NEEDS_CONTEXT; existing access restrictions still apply.
 2. **Env groups.** Each service links the groups `ENV_GROUPS` says it needs. The Render API can't link an env group,
    so a missing link is an owner task in the dashboard: say which service and which group.
 3. **New env vars** (core Step 3): each one is present on every service that reads it, checked by **name** only.
@@ -102,4 +115,4 @@ that it fits `<RUNTIME_MEMORY_LIMIT>`; peak memory after deploy is part of the p
 4. **Rollback.** The code rollback target per service is the deploy id from item 1. A dashboard rollback is a
    production change: G1, done by the owner.
 
-`Pack sections:` line: `render: <n> services live from <MAIN_BRANCH> · env groups linked ✅ | <service> missing <group> · new vars ✅ | UNCONFIRMED <names>`.
+`Pack sections:` line: `render: <n> production services live from <RELEASE_BRANCH> · env groups linked ✅ | <service> missing <group> · new vars ✅ | UNCONFIRMED <names>`.

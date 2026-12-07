@@ -3,11 +3,13 @@
 """Tests for block-main-branch.py. Run: python3 -m unittest test_block_main_branch.py"""
 
 import json
+import importlib.util
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "block-main-branch.py")
 
@@ -18,7 +20,8 @@ FACTS = """# CLAUDE.md — Example
 | Fact | Value | Meaning |
 |---|---|---|
 | `PROJECT_NAME` | Example | Short name |
-| `MAIN_BRANCH` | {main} | The only long-lived branch |
+| `MAIN_BRANCH` | {main} | Integration branch |
+| `RELEASE_BRANCH` | {release} | Production release branch, or none |
 | `BRANCH_PREFIX` | feature/ | Feature branch prefix |
 """
 
@@ -38,6 +41,7 @@ def make_repo(parent, name, branch):
 
 class HookCase(unittest.TestCase):
     main_branch = "main"   # value written in the CLAUDE.md facts table
+    release_branch = "none"
     repo_branch = None     # branch the on-main repo is checked out on; defaults to main_branch
 
     @classmethod
@@ -47,7 +51,7 @@ class HookCase(unittest.TestCase):
         cls.project = os.path.join(root, "project")
         os.makedirs(cls.project)
         with open(os.path.join(cls.project, "CLAUDE.md"), "w", encoding="utf-8") as fh:
-            fh.write(FACTS.format(main=cls.main_branch))
+            fh.write(FACTS.format(main=cls.main_branch, release=cls.release_branch))
         cls.on_main = make_repo(cls.project, "on-main", cls.repo_branch or cls.main_branch)
         cls.on_feature = make_repo(cls.project, "on-feature", "feature/abc-1-nav")
 
@@ -75,6 +79,69 @@ class HookCase(unittest.TestCase):
     def assertAllowed(self, command, cwd=None, **kw):
         result = self.run_hook(command, cwd, **kw)
         self.assertEqual(result.returncode, 0, "expected allow: %r\nstderr: %s" % (command, result.stderr))
+
+
+class PushGroupPolicyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location('push_group_guard', HOOK)
+        cls.guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.guard)
+
+    def test_git_version_boundary(self):
+        for version, expected in [('git version 2.50.1 (Apple Git-155)', False),
+                                  ('git version 2.54.9', False), ('git version 2.55.0.rc0', True),
+                                  ('git version 2.56.1', True), ('git version 3.0.0', True)]:
+            with self.subTest(version=version):
+                self.assertEqual(self.guard.supports_push_groups(version), expected)
+        with self.assertRaises(self.guard.Blocked):
+            self.guard.supports_push_groups('unknown')
+
+    def test_explicit_group_selection_and_implicit_remote_defaults(self):
+        for grouped in (False, True):
+            for selected_protected in (False, True):
+                values = {'remotes.publish': ['other'], 'remote.pushDefault': ['publish'],
+                          'remote.publish.push': ['HEAD:main' if selected_protected else 'HEAD:feature/safe'],
+                          'remote.other.push': ['HEAD:feature/safe' if selected_protected else 'HEAD:main']}
+                for args in (['publish'], ['--repo=publish'], []):
+                    blocked = (not selected_protected) if grouped and args else selected_protected
+                    with self.subTest(grouped=grouped, selected_protected=selected_protected, args=args):
+                        call = lambda: self.guard.check_push(args, '.', 'main', branch_of=lambda d: 'feature/work',
+                            config=lambda key: values.get(key, []), push_groups=grouped)
+                        if blocked:
+                            with self.assertRaises(self.guard.Blocked): call()
+                        else:
+                            call()
+
+    def test_multiple_group_members_and_single_member_lookup(self):
+        values = {'remotes.publish': ['safe protected'], 'remote.safe.push': ['HEAD:feature/safe'],
+                  'remote.protected.push': ['HEAD:main']}
+        call = lambda: self.guard.check_push(['publish'], '.', 'main', branch_of=lambda d: 'feature/work',
+            config=lambda key: values.get(key, []), push_groups=True)
+        with self.assertRaises(self.guard.Blocked): call()
+        values['remotes.publish'] = ['safe']
+        values['remotes.safe'] = ['protected']
+        call()  # A one-member group uses that remote directly.
+        values['remotes.publish'] = ['safe second']
+        values['remote.second.push'] = ['HEAD:feature/second']
+        with self.assertRaises(self.guard.Blocked): call()  # Multi-member pushes invoke each child normally.
+        values['remotes.safe'] = ['publish second']
+        with self.assertRaises(self.guard.Blocked): call()
+
+    def test_group_lookup_uses_exact_normalized_config_key(self):
+        with tempfile.TemporaryDirectory() as root:
+            repo = make_repo(root, 'repo', 'feature/work')
+            git(repo, 'config', 'remote.Publish.url', os.path.join(root, 'unused.git'))
+            git(repo, 'config', 'remote.Publish.push', 'HEAD:feature/safe')
+            git(repo, 'config', 'remote.other.push', 'HEAD:main')
+            git(repo, 'config', 'remotes.Publish', 'other')
+            normalized = subprocess.check_output(['git', '-C', repo, 'config', '--null',
+                                                  '--get-regexp', '^remotes[.]'])
+            self.assertIn(b'remotes.publish\nother\0', normalized)
+            with patch.object(self.guard, 'supports_push_groups', return_value=True):
+                self.guard.check_command('git push Publish', repo, 'main')
+                with self.assertRaises(self.guard.Blocked):
+                    self.guard.check_command('git push publish', repo, 'main')
 
 
 class BlockTests(HookCase):
@@ -270,6 +337,153 @@ class PlaceholderFactTests(HookCase):
 
     def test_default_commit_on_main_blocked(self):
         self.assertBlocked("git commit -m x", cwd=self.on_main)
+
+
+class SeparateReleaseBranchTests(HookCase):
+    main_branch = "integration"
+    release_branch = "stable"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.on_release = make_repo(cls.project, "on-release", cls.release_branch)
+
+    def test_commits_to_both_configured_targets_are_blocked(self):
+        self.assertBlocked('git commit -m "direct integration"', cwd=self.on_main)
+        self.assertBlocked('git commit -m "direct release"', cwd=self.on_release)
+
+    def test_explicit_and_implicit_release_pushes_are_blocked(self):
+        for command in ['git push origin stable', 'git push origin HEAD:refs/heads/stable',
+                        'git push', 'git push origin HEAD']:
+            with self.subTest(command=command):
+                self.assertBlocked(command, cwd=self.on_release)
+
+    def test_switching_to_release_in_a_compound_command_is_blocked(self):
+        self.assertBlocked('git switch stable && git commit -m "direct release"')
+
+    def test_feature_work_and_read_only_release_inspection_remain_allowed(self):
+        self.assertAllowed('git push origin feature/abc-1-nav')
+        self.assertAllowed('git diff origin/stable...HEAD')
+        self.assertAllowed('git checkout stable')
+
+    def test_matching_and_wildcard_pushes_cover_both_protected_targets(self):
+        for command in ['git push origin :', 'git push origin +:',
+                        "git push origin 'refs/heads/*:refs/heads/*'",
+                        "git push origin 'refs/heads/feature/*:refs/heads/*'"]:
+            with self.subTest(command=command):
+                self.assertBlocked(command)
+        self.assertAllowed("git push origin 'refs/heads/feature/*:refs/heads/feature/*'")
+
+    def test_saved_and_command_line_push_mappings_are_protected(self):
+        repo = make_repo(self.project, 'push-mapping', 'feature/abc-2-work')
+        git(repo, 'config', 'remote.origin.push', 'HEAD:stable')
+        self.assertBlocked('git push origin', cwd=repo)
+        self.assertAllowed('git push origin HEAD:feature/abc-2-work', cwd=repo)
+        self.assertBlocked('git -c remote.origin.push=HEAD:integration push origin', cwd=repo)
+        self.assertBlocked('git -c remote.other.push=HEAD:stable -c remote.pushDefault=other push', cwd=repo)
+
+    def test_upstream_and_matching_defaults_cannot_bypass_protection(self):
+        repo = make_repo(self.project, 'push-defaults', 'feature/abc-3-work')
+        git(repo, 'config', 'branch.feature/abc-3-work.remote', 'origin')
+        git(repo, 'config', 'branch.feature/abc-3-work.merge', 'refs/heads/stable')
+        git(repo, 'config', 'push.default', 'upstream')
+        self.assertBlocked('git push', cwd=repo)
+        self.assertBlocked('git -c push.default=matching push origin', cwd=repo)
+        self.assertAllowed('git -c push.default=current push origin', cwd=repo)
+
+    def test_valueless_mirror_configuration_is_true(self):
+        self.assertBlocked('git -c remote.origin.mirror push origin')
+        self.assertAllowed('git -c remote.origin.mirror= push origin HEAD:feature/abc-1-nav')
+
+    def test_sole_remote_and_remote_group_names_follow_real_push_selection(self):
+        repo = make_repo(self.project, 'sole-remote', 'feature/abc-5-work')
+        git(repo, '-c', 'user.name=Kit Test', '-c', 'user.email=kit@example.invalid',
+            '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-m', 'fixture')
+        bare = os.path.join(self.project, 'sole-origin.git')
+        git(self.project, 'init', '--bare', bare)
+        git(repo, 'remote', 'add', 'only', bare)
+        git(repo, 'config', 'remote.only.push', 'HEAD:stable')
+        native = subprocess.run(['git', '-C', repo, 'push', '--dry-run', '--porcelain'],
+                                capture_output=True, text=True, check=True).stdout
+        self.assertIn('refs/heads/stable', native)
+        with self.subTest(selection='sole remote'):
+            self.assertBlocked('git push', cwd=repo)
+        self.assertAllowed('git push only HEAD:feature/abc-5-work', cwd=repo)
+        git(repo, 'remote', 'rename', 'only', 'publish')
+        git(repo, 'remote', 'add', 'other', bare)
+        git(repo, 'config', 'remote.other.push', 'HEAD:refs/heads/feature/abc-5-work')
+        git(repo, 'config', 'remotes.publish', 'other')
+        native = subprocess.run(['git', '-C', repo, 'push', '--dry-run', '--porcelain', 'publish'],
+                                capture_output=True, text=True, check=True).stdout
+        grouped = 'refs/heads/feature/abc-5-work' in native
+        if grouped:
+            self.assertNotIn('refs/heads/stable', native)
+            self.assertAllowed('git push publish', cwd=repo)
+        else:
+            self.assertIn('refs/heads/stable', native)
+            self.assertBlocked('git push publish', cwd=repo)
+        git(repo, 'config', 'remote.publish.push', 'HEAD:refs/heads/feature/safe')
+        git(repo, 'config', 'remote.other.push', 'HEAD:stable')
+        for mirror in ('false', 'true'):
+            with self.subTest(unrelated_mirror=mirror):
+                git(repo, 'config', 'remote.other.mirror', mirror)
+                native = subprocess.run(['git', '-C', repo, 'push', '--dry-run', '--porcelain', 'publish'],
+                                        capture_output=True, text=True, check=True).stdout
+                if grouped:
+                    if mirror == 'false':
+                        self.assertIn('HEAD:refs/heads/stable', native)
+                    self.assertBlocked('git push publish', cwd=repo)
+                else:
+                    self.assertIn('HEAD:refs/heads/feature/safe', native)
+                    self.assertNotIn('refs/heads/stable', native)
+                    self.assertAllowed('git push publish', cwd=repo)
+
+    def test_abbreviated_head_destinations_are_protected(self):
+        repo = make_repo(self.project, 'abbreviated-heads', 'feature/abc-6-work')
+        git(repo, '-c', 'user.name=Kit Test', '-c', 'user.email=kit@example.invalid',
+            '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-m', 'fixture')
+        bare = os.path.join(self.project, 'abbreviated-origin.git')
+        git(self.project, 'init', '--bare', bare)
+        git(repo, 'remote', 'add', 'origin', bare)
+        for target in ('integration', 'stable'):
+            git(repo, 'push', 'origin', 'HEAD:refs/heads/' + target)
+            native = subprocess.run(['git', '-C', repo, 'push', '--dry-run', '--porcelain',
+                                     'origin', 'HEAD:heads/' + target],
+                                    capture_output=True, text=True, check=True).stdout
+            self.assertIn('refs/heads/' + target, native)
+            self.assertBlocked('git push origin HEAD:heads/' + target, cwd=repo)
+            self.assertBlocked('git -c remote.origin.push=HEAD:heads/' + target + ' push origin', cwd=repo)
+        self.assertAllowed('git push origin HEAD:refs/heads/feature/abc-6-work', cwd=repo)
+
+    def test_real_git_dry_run_confirms_matching_and_configured_destinations(self):
+        repo = make_repo(self.project, 'actual-push', 'feature/abc-4-work')
+        git(repo, '-c', 'user.name=Kit Test', '-c', 'user.email=kit@example.invalid',
+            '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-m', 'fixture')
+        bare = os.path.join(self.project, 'actual-origin.git')
+        git(self.project, 'init', '--bare', bare)
+        for branch in ('integration', 'stable'):
+            git(repo, 'branch', branch)
+        git(repo, 'remote', 'add', 'origin', bare)
+        git(repo, 'push', 'origin', 'integration', 'stable')
+        git(repo, 'config', 'remote.origin.push', 'HEAD:stable')
+        configured = subprocess.run(['git', '-C', repo, 'push', '--dry-run', '--porcelain', 'origin'],
+                                    capture_output=True, text=True, check=True).stdout
+        self.assertIn('refs/heads/stable', configured)
+        self.assertBlocked('git push origin', cwd=repo)
+        matching = subprocess.run(['git', '-C', repo, 'push', '--dry-run', '--porcelain', 'origin', ':'],
+                                  capture_output=True, text=True, check=True).stdout
+        self.assertIn('refs/heads/integration', matching)
+        self.assertIn('refs/heads/stable', matching)
+        self.assertBlocked('git push origin :', cwd=repo)
+
+
+class ValidReleaseRefTests(HookCase):
+    main_branch = 'integration'
+    release_branch = 'release+prod'
+
+    def test_valid_git_branch_with_plus_is_protected(self):
+        git(self.on_feature, 'check-ref-format', 'refs/heads/release+prod')
+        self.assertBlocked('git push origin HEAD:release+prod')
 
 
 if __name__ == "__main__":

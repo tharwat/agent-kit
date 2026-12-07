@@ -1,101 +1,122 @@
 <!-- Copyright 2026 Tharwat Abdul-Malik. Part of agent-kit (MIT License). -->
-# Symphony host integration
+# Unattended Symphony runner
 
-This opt-in pack installs a host integration library, not a ready-to-run agent service. Installation starts no
-process, installs no Symphony binary, grants no additional permissions and contacts no tracker or model. A trusted
-project adapter must supply isolated checkouts, a sandbox launcher, fingerprinting, independent review, stage
-validation and authorized delivery effects. Python 3.9+ on macOS or Linux is required (`fcntl` locks).
+This opt-in pack installs a runnable queue and built-in adapters. Supply ticket Markdown, required check
+commands, delivery policy and resource limits; no project-specific Python adapter is required. Installation
+starts no service or model session. Application-quality validation remains a separate gate from installation
+and scripted recovery tests. Do not infer production readiness from a successful setup check.
 
-Core installs `.claude/scripts/workflow_controller.py`; this pack adds `workflow_symphony.py` beside it. Import
-both from a host-owned adapter outside the worker checkout. Do not run ticket-trains and Symphony on the same
-ticket concurrently. Existing ticket-trains remain a separate runner and do not acquire recovery guarantees by
-installing this pack.
-Before starting a worker, place the approved library modules and adapter in an immutable host control directory;
-pin their hashes in `policy_id` and verify them on resume. Never import executable host code from a checkout the
-worker can change. The installed project copies are distribution inputs, not a protected control directory.
+## Supported runtime
 
-## Host contract
+- macOS or Linux, Python 3.11+, Node 18+, Git, authenticated Codex CLI **0.166.0**.
+- A local Symphony **v0.0.3** executable. Install the appropriate upstream release separately, then set
+  `runtime.symphony` to its executable path. The pack does not download or silently upgrade runtimes.
+  The executable must match an upstream macOS/Linux ARM64 or x86_64 release SHA-256 recorded by the runner.
+  [Upstream release](https://github.com/openai/symphony/releases/tag/v0.0.3) provides the platform assets and checksums.
+- `gh` authenticated on the host is required only for `github_pr`. Workers never receive its credentials.
+- Native sandbox capability checks must pass on the machine. No permission-bypass fallback is available.
+  Windows is unsupported. Runtime versions beyond this matrix require validation before use.
 
-Construct `Controller(database, fingerprint, checks, environment, launcher=..., policy_id=...)` in a factory that returns a fresh
-connection on every call. `Check(name, argv, directory='.', input=None)` names each required test, build or protected
-check; at least one uniquely named check is required. Commands are argument arrays, never shell strings.
-Set `policy_id` to the hash of the trusted launcher/adapter configuration; checks, stdin, environment and that
-identity are bound into the journal's verification policy. Changing them requires fresh evidence in a new run.
+Read `docs/workflow/unattended-example.md` for a complete local project example. Do not run ticket-trains and
+this runner concurrently on the same tickets. A foreground CLI runs continuously without keyboard input;
+it is not an installed login service and does not restart itself after a machine reboot.
 
-- The database and adapter are host-owned and outside **both** candidate and delivered checkouts. Deny workers
-  and reviewers access to the journal, adapter, evaluator inputs and control files. Merely putting the database
-  next to a checkout does not enforce that boundary. The library does not create a sandbox itself.
-- Fingerprinting must cover every delivered source/config file, intended untracked file, deletions and relevant
-  modes. Exclude only host-approved scratch/output. Reject symlinks escaping the source set and secret-bearing
-  paths. Do not copy project credentials into a worker or review snapshot.
-- Supply a minimal environment and a native sandbox launcher for checks. No inherited service credentials,
-  MCP servers, plugins, apps, hooks, browser access or network. Tool roots are read-only; only the candidate is
-  writable to implementation. Independent review is read-only and receives no implementation transcript.
-  `codex_sandbox_command` also overrides the CLI shell policy's `TMPDIR` for the exact checkout under test.
-- `reviewer(workspace, prior_findings, deadline, request_key)` starts a fresh independent review and returns
-  `{fingerprint, findings, resolutions}`. Every prior id needs one `resolved` or `not_a_defect` resolution with
-  concrete repair/test or disproof evidence. A missing, failed, stale or partial review is incomplete. Cache a
-  completed result under the durable request key; an interrupted paid request requires reconciliation, never
-  silently another paid session. Keep its output outside worker write access.
-- `validate_stage(stage, workspace, ticket)` must return exactly `True` after checking real triage, operate or
-  post-op evidence. File existence and a worker's clean narrative are insufficient. Use the core gate/record
-  checks plus independently collected execution/review evidence; post-op review is performed by the host.
-- `effects()` returns nonempty, uniquely named `Effect` adapters for the **already authorized** delivery plan.
-  Each has immutable `request`, `inspect(key, deadline)`, `apply(key, deadline)`, `accepts(observed, request)` and
-  `retry_safe=False` by default. Query actual provider state by idempotency key. Set `retry_safe=True` only when
-  the provider operation is idempotent. Ambiguous outcomes otherwise stop. Every callback bounds its I/O by the
-  original deadline. The library cannot interrupt arbitrary Python callbacks that ignore it.
+## Setup and commands
 
-## Wiring
+From the project root:
 
-The project adapter constructs:
-
-```python
-host = SymphonyHost(factory, ticket, candidate, delivered, reviewer, effects, deadline,
-                    title=title, description=contract, validate_stage=validate_stage)
-server = host.server(capability_token)  # binds loopback, selecting an available port
-print(server.server_address[1], flush=True)
-try:
-    server.serve_forever()
-finally:
-    server.server_close()
+```sh
+python3 .claude/scripts/symphony_run.py init
+python3 .claude/scripts/symphony_run.py check
+python3 .claude/scripts/symphony_run.py run --name local-example --seconds 1800 --sessions 12 --turns 30
 ```
 
-Generate a random capability token on the host (`secrets.token_urlsafe(32)`), keep it out of source/logs, and have
-the Symphony connector send `Authorization: Bearer <token>`. Stop the agent runtime before stopping the host;
-collect and join active jobs before exiting normally. Startup calls `resume()` for a persisted pending stage.
-No automatic paid implementation/review session is started by restarting the library itself.
+`init` creates `.claude/symphony.json` from Project facts. Edit its ticket list and required checks before
+`check`. Use a committed integration branch: the runner freezes its revision and exports that source,
+leaving the original working tree untouched. Uncommitted application edits are not included. Ticket inputs
+are copied separately, so their requests need not be committed. A ticket key uses a prefix and number.
+All queued tickets must be independent: each starts from the same frozen integration revision.
 
-The restricted local GraphQL surface preserves the exercised Symphony connector protocol:
+`integration_branch` comes from the legacy `MAIN_BRANCH` fact and selects feature integration only.
+`RELEASE_BRANCH` is a separate project-policy fact; configuring it grants no permission to access or release
+production. This runner's PR delivery does not promote changes to a different release branch or environment.
 
-- `trialStage(stage, note)` requests `triage → operate → post-op → peer-review → discharge` in order. Here the
-  `peer-review` stage is a compatibility acknowledgement of the **mandatory post-op independent review**, not
-  an invocation of optional `/peer-review`. Never claim that the optional two-engine review ran.
-- `trialStatus` reports the stage, persisted pending operation, deadline, fingerprint, review feedback and
-  failing verification output. `issues` / `issue` expose only this configured local ticket. Other mutations are
-  rejected. The connector must use the issued port and capability; it cannot point at a live tracker by default.
-- An implementation repair may advance the candidate before delivery intent; it invalidates approval but retains
-  every finding and the original deadline. Review failures return feedback, never permission to file a follow-up.
-- Delivery journals intent before action, inspects provider state on recovery, records a receipt and runs the
-  required checks on the delivered checkout. Only then is status `complete` and the issue `Delivered`.
+`check` verifies configuration, executable versions, native filesystem/network canaries and (when configured)
+read-only GitHub repository access. It starts **zero model requests** and performs no hosted writes.
+`run` requires explicitly authorized positive time/session/turn limits. `ticket_seconds` defaults to 900;
+each ticket receives the smaller of that allowance and the global time remaining. Limits control resources;
+exhaustion reports incomplete and preserves work. It never counts as a quality pass.
 
-## /post-op
+The runner prints its persistent run directory. Inspect and continue it with:
 
-All required checks and the fresh independent review must cover the same final fingerprint. Every confirmed
-defect, including discovered existing bugs, is repaired and verified. The host's journal is authoritative for an
-unattended run; worker-authored `completion.json` is only a structural manual-session record.
+```sh
+python3 .claude/scripts/symphony_run.py status <run-directory>
+python3 .claude/scripts/symphony_run.py report <run-directory>
+python3 .claude/scripts/symphony_run.py resume <run-directory>
+python3 .claude/scripts/symphony_run.py answer <run-directory> --ticket TASK-1 --text 'The recorded product decision.'
+```
 
-## /discharge
+A genuine missing product decision parks that ticket and continues the other ready tickets. `status` includes
+the exact question. `answer` records the decision in protected host history and the ticket's read-only decision
+file. Then `resume` processes unfinished tickets. Original deadlines, model limits, input hashes and control
+code remain fixed. An expired run needs a separately authorized new run; resume cannot extend its budget.
+SIGINT/SIGTERM stops owned processes, preserves work and does not start another ticket. On abrupt controller
+death, parent-lifetime guardians stop owned worker/check/review processes. Resume reconciles saved stage work,
+review session identity and provider receipts; an ambiguous paid request stops for reconciliation.
 
-Honor scoped authorization already supplied; otherwise stop with the exact missing decision. Installation is
-not authorization to merge, publish or write to a live service. A project adapter must enforce G1–G7 and its
-project gates before effects. This library includes no hosted merge, production deployment or tracker-write
-adapter. The offline tests prove recovery against persistent local provider fixtures, not hosted provider behavior
-or a full production workflow. Verify a new provider adapter on an isolated target before enabling it.
+## Configuration and isolation
 
-## Status and continuation
+Required checks have unique `name`, an `argv` array and optional relative `directory`. A shell command is
+explicitly `['/bin/sh', '-c', 'the command']` in JSON (use JSON double quotes). An `input_file` contains a
+protected check sent on stdin; the host excludes it from the worker source. Do not put evaluator code in a
+worker-readable test file. Source/history exports omit credential filenames, service configuration,
+previous agent state and dependency directories. Add project-specific secret filename globs in
+`extra_secret_globs`; do not supply credentials as test environment values.
 
-While the host or agent is active, report meaningful progress at least every 60 seconds. Name the active tool,
-review or test and whether the user must act. Continue executable authorized stages; never finish at a milestone
-merely to announce the next stage. End with `Finished`, `Waiting on you` or `Blocked externally`, naming the
-completed scope or exact dependency/action. A process that has exited is not working in the background.
+The worker receives only its isolated source and scratch directory with no network, MCP, apps, plugins,
+browser or hooks. Git metadata, kit workflow inputs, ticket text and owner decisions are read-only.
+Host controls, journals, evaluator inputs and independent-review results stay outside the checkout.
+Only configured model/reasoning metadata is inherited; service transports and values are not forwarded.
+
+Use `dependency_roots` for existing local dependencies, for example
+`[{"source":"node_modules","destination":"node_modules"}]`. Dedicated `node_modules`, `.venv` or `venv`
+directories inside the project can be linked read-only; they are excluded from delivered source.
+Escaping symlinks are refused unless they target an already granted runtime tool root. Secret filenames
+inside a dependency root are denied. No online dependency installation occurs. `runtime.tool_roots` grants
+read access to additional tool installations; home, filesystem root and project ancestors are refused.
+
+## Completion and delivery
+
+The same adapter handles one ticket or a queue: triage with independent contract review, implementation,
+post-op with controller-run checks and fresh independent final-code review, optional extra review, discharge.
+Plan review approves acceptance and proof design and records discovered baseline bugs for implementation.
+It can approve a plan that owns those repairs. Final-code review requires actual repair or evidenced disproof
+for every retained finding; a planned repair cannot satisfy that gate.
+Every confirmed discovered defect requires repair and verification in the same run, including unrelated
+pre-existing bugs. Separate repair records preserve those bugs. No tracker follow-up is created automatically.
+Every prior finding needs a concrete repair or disproof disposition. Missing/stale review, missing behavior,
+failed checks and unresolved findings are incomplete. Worker-authored green text cannot establish completion.
+
+`delivery.mode: local` is the default. The host commits verified source to an isolated local bare provider,
+creates a delivered checkout and reruns required checks there. The source project's remote and integration
+branch are untouched. Result paths and receipts are in the run directory.
+
+`delivery.mode: github_pr` additionally requires `repository: owner/repository`, `authorize_writes: true` and
+a nonempty `authorization` describing the owner's scoped permission. The host prepares a branch and opens a
+PR against the configured integration branch using the frozen source commit. Effects are inspected before
+retry, so a restart after provider action does not create duplicate branches/PRs. A replaced branch or closed
+unmerged PR stops reconciliation. Outcome is **ready for owner review**, with no merge or deployment.
+Automatic hosted merge is not enabled before the application-quality and pilot gates pass. Installation
+itself does not authorize hosted writes, releases, production data or tracker changes.
+
+## Evidence and continuation
+
+The host seals executable modules and policy hashes before launch. SQLite stores stage/check/finding/effect
+records; review diagnostics and events stay host-owned. `first-draft.patch` captures source before the first
+post-op review; local provider history and delivered source preserve the final artifact. `report` includes
+per-ticket state, question, limits and observed token events. Missing usage is unknown; dollar cost is null
+when the runtime did not report it. Do not sum repeated cumulative usage notifications.
+
+While active, progress prints at least every 30 seconds and includes whether an owner action is needed.
+A stopped process does not continue in the background. Report `Finished`, `Waiting on you` or
+`Blocked externally` with the precise scope or missing action whenever handing control back.

@@ -1,0 +1,20 @@
+{
+  "$schema": "../../schemas/pack.schema.json",
+  "name": "local-tickets",
+  "version": "0.1.0",
+  "description": "Local Markdown ticket inputs and records, requiring no hosted tracker or credentials.",
+  "kind": "ticket",
+  "requires": ["core"],
+  "conflicts": ["jira"],
+  "detect": {"files": [], "package_deps": [], "ask": null},
+  "facts": [],
+  "files": [
+    {"src": "pack.md", "dest": ".claude/packs/local-tickets.md"},
+    {"src": "rules/ticket-ops.md", "dest": ".claude/rules/ticket-ops.md"}
+  ],
+  "hooks": [],
+  "permissions": {"allow": [], "deny": []},
+  "mcp": {},
+  "env": [],
+  "third_party": []
+}

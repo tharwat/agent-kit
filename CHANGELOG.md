@@ -4,6 +4,57 @@
 Each entry says what changed and what an upgrade will touch. The installer prints the entries newer than a project's
 installed version before an upgrade.
 
+## 1.17.0-rc.1 — candidate, not released
+
+- Install completion includes committed submodule pointers even when project diff settings hide them, both
+  when detecting unfinished work and when retaining historical completion evidence.
+- Push protection follows the installed Git's destination rules: explicit groups expand starting in Git 2.55;
+  older versions and implicit defaults select one remote. A same-named group cannot hide an actual protected
+  destination or block a safe push to an unrelated remote.
+- Worktree test fixtures disable automatic Git maintenance in their isolated configuration so background
+  housekeeping cannot race with full-filesystem read-only checks. Installed project configuration is unchanged.
+- Install completion requires ancestry or exact changed-path tree evidence in integration history. An inherited
+  lock cannot hide unmerged hand work, and later lock updates cannot erase a completed merge or squash. Literal
+  filenames remain raw Git bytes throughout the proof, preserving whitespace, carriage returns, undecodable names
+  and pathspec-like characters without text conversion.
+- Follow the sole configured push remote, protect abbreviated `heads/` destinations, and retain the selected
+  remote when a remote-group name collides. Completed installs recover without reflogs; durable starting revisions
+  distinguish new upgrade attempts from completed branches. Independent review of these repairs remains pending.
+- Repair independent review findings: preflight discovers locally without creating a draft/worktree; legacy
+  attempts retain lock-recorded integration; remote completion is refreshed before reuse, and completed retained
+  branches are preserved before upgrades. Branch guards cover matching/wildcard and configured destinations,
+  including command-line overrides and Git-valid release names. Render 1.0.1, Supabase 1.0.2 and Expo Mobile 1.0.1
+  use the explicit production role for service, ledger and build checks; integration and QA evidence retain their
+  own scope. Production builds bind the approved source and artifact SHA. These repairs await independent validation.
+- Guided installation selects integration before reading its remote tree. Explicit `--integration-branch`,
+  answers and saved policy take priority over remote-default metadata; slash-containing branch names survive.
+  Existing install attempts cannot silently switch targets. Public guidance preserves both branch roles and
+  requires confirmed defects to be resolved instead of creating automatic follow-ups.
+- Preserve existing integration and production-release roles. `MAIN_BRANCH` remains the integration fact;
+  `RELEASE_BRANCH` is explicit and defaults to `none`. Direct commit/push guards protect both configured targets.
+  Release commands select the production role instead of inferring it from integration or remote-default metadata.
+- Document contribution, vulnerability reporting, external-runtime provenance and backup-preserving recovery.
+  Version recovery is exercised on an isolated project; application-quality release gates remain separate.
+- Replace the optional Symphony library's custom-adapter setup with built-in init/check/run/resume/answer/
+  status/report commands, protected source exports, native runtime checks and local or scoped GitHub PR delivery.
+- Add local-tickets as an alternative to Jira, a complete local example and model-free CI. Queued independent
+  tickets retain limits across restart; missing product answers park one ticket while ready work continues.
+- Application-quality evaluation remains a separate release gate. These changes are under validation.
+- Independent validation repaired credential/dependency exclusions, process-group cleanup, source staging,
+  rename delivery and interrupted-clone/PR reconciliation. Pre-code plan readiness carries baseline findings
+  into implementation; final approval still requires verified resolution of every finding.
+- Protected evaluator filenames are excluded literally, and overlapping tool grants are rejected. Owner
+  answers recover durably across interrupted queue updates. npm installations bind the actual native Codex
+  executable; ambiguous implementation starts require reconciliation before another thread can launch.
+- Native profiles deny host controls despite overlapping read grants; custom host-state directories stay
+  out of source exports, including when older state was committed.
+- Plan and final review trace changed writes through existing stores across recovery and independent
+  writers. Retained errors/status retire or update when resolved by default; a history exception needs explicit
+  product policy and visibly past-event presentation. That policy must explicitly cover retention after
+  authoritative resolution; helper duration/manual-dismiss rules and past-tense wording do not establish it.
+  Recovery proof includes local success, independent resolution and a counterfactual removing cleanup. The latest
+  measurement completed unattended delivery but still failed recovery quality; this clarification awaits model validation.
+
 ## 1.16.0 — 2026-12-05
 
 - Continue authorized work through the requested outcome, reuse scoped approvals and report progress at least

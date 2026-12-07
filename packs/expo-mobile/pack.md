@@ -84,6 +84,10 @@ build`.
 
 ## /release
 
+Use the explicit production release SHA on `origin/<RELEASE_BRANCH>` selected by core `/release`. Integration
+on `<MAIN_BRANCH>` does not select production source. Preserve core's missing-target and forbidden-target checks;
+`/build-prod` verifies its actual build workspace and the resulting artifacts against that same SHA.
+
 1. **Promotion block.** Ticket op **search** `labels: [<PROMOTION_BLOCK_LABEL>]`, `open: true`. Any result → NO-GO;
    name each ticket.
 2. **Build QA.** Each ticket in the range that carries `<NEEDS_BUILD_QA_LABEL>`, or made a mobile change, needs a

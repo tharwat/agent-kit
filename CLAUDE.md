@@ -6,7 +6,7 @@ instructions are for changing the kit. They are not the rules the kit installs; 
 `core/CLAUDE.kit.md.tmpl`.
 
 - **Read `docs/kit-conventions.md` first.** It is the binding contract for every file in `core/` and `packs/`:
-  notation (`{{FACT}}`, `<FACT>`), Project facts, the main-only branch model, the Owner-Kept Gates, ticket ops,
+  notation (`{{FACT}}`, `<FACT>`), Project facts, integration and release branch roles, the Owner-Kept Gates, ticket ops,
   notify, the helper script, the pack format and the hooks contract.
 - **No project facts in the kit:**
   - no product names, ticket keys, project refs, domains, chat IDs, account names or absolute paths;

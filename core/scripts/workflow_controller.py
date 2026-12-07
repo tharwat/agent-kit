@@ -76,7 +76,8 @@ class Effect:
 
 class Controller:
     """Only the host calls this API; its database must be outside worker access."""
-    def __init__(self, database, fingerprint, checks, environment, launcher=None, checkpoint=None, policy_id=None):
+    def __init__(self, database, fingerprint, checks, environment, launcher=None, checkpoint=None, policy_id=None,
+                 process_factory=None):
         self.path = Path(database).resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # Status readers and the host job use separate connections. Brief SQLite commit locks
@@ -106,6 +107,7 @@ class Controller:
         self.environment = dict(environment)
         self.launcher = launcher or (lambda root, cwd, argv, env: argv)
         self.checkpoint = checkpoint or (lambda boundary: None)
+        self.process_factory = process_factory
         self.policy = digest({'checks': [(x.name, x.argv, x.directory, x.input) for x in self.checks],
                               'environment': self.environment, 'adapter': policy_id})
 
@@ -164,6 +166,8 @@ class Controller:
                 raise Incomplete('recorded run budget exhausted')
             if self.fingerprint(Path(state['workspace'])) != fingerprint:
                 raise Incomplete('candidate fingerprint does not describe the checkout')
+            if fingerprint == state['fingerprint']:
+                return
             if self.db.execute('SELECT 1 FROM effects WHERE run=?', (run,)).fetchone():
                 raise Incomplete('delivery intent already exists; candidate replacement needs a new delivery plan')
             self.db.execute('UPDATE runs SET fingerprint=?,review=NULL,status=?,reason=NULL WHERE id=?',
@@ -211,9 +215,10 @@ class Controller:
             if not cwd.is_relative_to(root):
                 raise Incomplete('verification working directory escapes its checkout')
             argv = list(self.launcher(root, cwd, list(check.argv), environment))
-            process = subprocess.Popen(argv, cwd=cwd, env=environment, stdout=subprocess.PIPE,
+            options = {'deadline': state['deadline']} if self.process_factory else {}
+            process = (self.process_factory or subprocess.Popen)(argv, cwd=cwd, env=environment, stdout=subprocess.PIPE,
                                        stderr=subprocess.STDOUT, stdin=subprocess.PIPE if check.input is not None else None,
-                                       text=True, start_new_session=True)
+                                       text=True, start_new_session=True, **options)
             try:
                 output, _ = process.communicate(input=check.input, timeout=max(0, state['deadline'] - time.time()))
             except BaseException:

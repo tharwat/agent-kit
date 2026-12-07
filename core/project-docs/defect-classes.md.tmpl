@@ -29,6 +29,10 @@ Remove a seeded class only if it truly can't occur in this stack.
 - An `await` inserted into a synchronous batch, splitting the flush. Check: the batch still applies as one.
 - A gate whose value is decided before the finding it depends on exists. Check: the order in which the inputs are
   produced.
+- Retained status or guidance outliving the fact it describes. Check: drive failure then recovery and another
+  writer changing the record; current readers reflect authoritative state. Retire or update obsolete guidance.
+  Calling it history needs an explicit request or existing policy and visibly past-event presentation;
+  an implementation comment or test cannot establish product intent.
 
 ## Counting, scanning and parsing
 
