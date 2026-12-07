@@ -6,6 +6,8 @@ installed version before an upgrade.
 
 ## 1.17.0-rc.1 — candidate, not released
 
+- Install completion includes committed submodule pointers even when project diff settings hide them, both
+  when detecting unfinished work and when retaining historical completion evidence.
 - Push protection follows the installed Git's destination rules: explicit groups expand starting in Git 2.55;
   older versions and implicit defaults select one remote. A same-named group cannot hide an actual protected
   destination or block a safe push to an unrelated remote.

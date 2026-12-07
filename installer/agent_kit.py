@@ -3442,7 +3442,7 @@ def install_landed(top, main_branch, changed):
     start = start or git_out(top, "merge-base", main, INSTALL_BRANCH)
     if not start or start == tip:
         return False
-    names = git_out(top, 'diff', '--name-status', '--no-renames', '-z', start, tip, raw=True)
+    names = git_out(top, 'diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', start, tip, raw=True)
     # Binary NUL records avoid whitespace trimming, newline conversion and filename decoding.
     paths = (names or b'').split(b'\0')[1::2]
     if not paths:
@@ -3454,7 +3454,7 @@ def install_landed(top, main_branch, changed):
     if expected is None:
         return False
     history = git_out(top, '--literal-pathspecs', 'log', '--format=%H', '--no-notes', '--no-decorate',
-                      '--no-show-signature', '--first-parent', f'{start}..{main}', '--', *paths)
+                      '--no-show-signature', '--ignore-submodules=none', '--first-parent', f'{start}..{main}', '--', *paths)
     return any(tree(revision) == expected for revision in [main, *(history or '').splitlines()])
 
 
