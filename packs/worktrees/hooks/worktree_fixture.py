@@ -40,8 +40,11 @@ class WorktreeCase(unittest.TestCase):
         home = os.path.join(self.t, "home")
         os.makedirs(home)
         gitconfig = os.path.join(home, ".gitconfig")
+        # A detached Git maintenance process can change files during read-only snapshots.
+        # Disable automatic maintenance only in these isolated fixture repositories.
         write(gitconfig, "[user]\n\tname = Test\n\temail = test@example.invalid\n"
-                         "[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n")
+                         "[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n"
+                         "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n")
         self.env = dict(os.environ, HOME=home, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=gitconfig)
         self.env.pop("GIT_DIR", None)
         self.env.pop("GIT_WORK_TREE", None)

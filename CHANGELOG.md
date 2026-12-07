@@ -6,6 +6,8 @@ installed version before an upgrade.
 
 ## 1.17.0-rc.1 — candidate, not released
 
+- Worktree test fixtures disable automatic Git maintenance in their isolated configuration so background
+  housekeeping cannot race with full-filesystem read-only checks. Installed project configuration is unchanged.
 - Install completion requires ancestry or exact changed-path tree evidence in integration history. An inherited
   lock cannot hide unmerged hand work, and later lock updates cannot erase a completed merge or squash. Literal
   filenames remain raw Git bytes throughout the proof, preserving whitespace, carriage returns, undecodable names
