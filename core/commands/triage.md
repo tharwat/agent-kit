@@ -332,7 +332,12 @@ failure then recovery, repeated or sibling actions, and another writer changing 
 must follow authoritative state. Treat retained status, errors and guidance as current by default: retire or update
 them when their condition ends. A history exception needs an explicit request or existing project policy and a
 reader that unmistakably presents a past event; the proposed plan, a comment or a new test cannot supply that
-intent. Give each applicable transition a proof through its real reader. **A state with more than two values that more than one
+intent. Duration, persistence and manual-dismiss rules are not authority to retain a resolved failure as history.
+The authority must explicitly cover retention after authoritative resolution. Past tense or action/target wording
+alone does not change the reported retention outcome. Otherwise prove retirement or update after same-subject
+success and independent resolution, preserving unrelated and unresolved records. Include a counterfactual that
+fails when recovery cleanup is removed; a test asserting retention is not disproof. Give each applicable
+transition a proof through its real reader. **A state with more than two values that more than one
 place reads is stored.** One
 function is its only writer, with a table of allowed moves that refuses every other move and a test for each row,
 and every reader uses the state alone, never the fields it used to be worked out from.

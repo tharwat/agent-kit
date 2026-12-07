@@ -50,8 +50,10 @@ installed version before an upgrade.
   out of source exports, including when older state was committed.
 - Plan and final review trace changed writes through existing stores across recovery and independent
   writers. Retained errors/status retire or update when resolved by default; a history exception needs explicit
-  product policy and visibly past-event presentation. A plan or test cannot create that intent. Earlier measured
-  guidance still failed quality; this stronger correction awaits model validation.
+  product policy and visibly past-event presentation. That policy must explicitly cover retention after
+  authoritative resolution; helper duration/manual-dismiss rules and past-tense wording do not establish it.
+  Recovery proof includes local success, independent resolution and a counterfactual removing cleanup. The latest
+  measurement completed unattended delivery but still failed recovery quality; this clarification awaits model validation.
 
 ## 1.16.0 — 2026-12-05
 

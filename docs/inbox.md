@@ -45,3 +45,13 @@ own. Move each shipped lesson to the CHANGELOG entry that shipped it.
   were one fact (is the item still for sale when a queued message is sent), answered from a side effect instead of
   the stored status. Round 1's grouper named no shared cause, so each send path was patched on its own and the next
   round found the next path.
+
+
+## Resolved conditions and retained failure messages
+
+A duration or manual-dismiss rule controls notification persistence; it does not establish a product requirement
+to preserve resolved failures as history. A review must not substitute past-tense wording or a retention test for
+the reported recovery outcome. Unless explicit authority requires retention after resolution, verify cleanup or
+update after local success and independent resolution, with unrelated and unresolved notices preserved. Remove
+that cleanup in a counterfactual and require the recovery proof to fail. The prospective clarification is in the
+triage command and native plan/final review prompts; application-quality validation remains pending.
